@@ -1,6 +1,6 @@
 """Fake OpenDART and SEC replies for the financials scenario set (smoke_flow).
 
-Made-up round amounts in the real response shapes (plans/2026-10-16_past-financials.md):
+Made-up round amounts in the real response shapes:
 no live OpenDART or SEC call and no key. A report exists once its filing date has
 passed, so the newest quarter lags the calendar as it does live. SK하이닉스 has no
 capex row, for the scenario that asks for a missing account.

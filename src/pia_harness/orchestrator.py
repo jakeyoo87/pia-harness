@@ -64,7 +64,7 @@ APPLIED_AFTER_ANSWER_NOTE = (
 )
 APPLIED_ACTION_FAILED_NOTICE = "요청한 변경을 저장하지 못했습니다. 다시 요청해 주세요."
 # One tool call's unexpected error is that call's result: the model goes on with
-# the other results (plans/2026-11-14_stability-and-cleanup.md §1). Repeated
+# the other results. Repeated
 # calls are bounded by the research limits, failed ones included.
 READ_TOOL_ERROR_RESULT = (
     "Failed: the tool had an error. Answer without it or use another tool."
@@ -227,8 +227,7 @@ class ModelReply:
 @dataclass(frozen=True, slots=True)
 class Choices:
     """Options the host shows under the answer, for example as buttons. Picking
-    one is the same as the user sending its text (plans in pia
-    plans/2026-10-10_choice-buttons.md)."""
+    one is the same as the user sending its text."""
 
     options: tuple[str, ...]
     multiple: bool = False
