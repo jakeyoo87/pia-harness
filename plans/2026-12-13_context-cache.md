@@ -1,6 +1,6 @@
 # 대화 이력이 캐시되는 요청 순서, 압축은 저장된 대화 크기로
 
-- 작성: 2026-12-13, Claude (EC2). 기준: pia-harness main `978bff0` (v0.8.1).
+- 작성: 2026-12-13, Claude (EC2). 기준: pia-harness main `978bff0` (v0.8.1). 12/13 계획 검토 P2 반영(판정 값 전달 경계).
 - 함께 바뀌는 PIA 쪽: pia-agent 계획 "컨텍스트: 요약 모델, market_view 기록, 공통 자료를 앞에"(이 릴리스를 핀으로 씀).
 
 ## 계기
@@ -65,8 +65,10 @@
   다음 요청이 실제로 싣게 될 대화 크기에 가깝다(이번 Turn의 저장 사본은 작다).
 - 어댑터는 도구 호출 응답의 사용량도 `ModelReply`에 실어 보낸다. 지금은 답변 응답에만 있다. 오케스트레이터는 Turn의 첫 호출
   사용량을 기억한다.
-- `GeneratedAnswer.usage`(`ContextUsage.total_tokens`)는 이 판정 값이 된다. PIA의 /status Context 줄도 같은 값을 보인다. 사용량이
-  없으면 지금처럼 추정한다.
+- 판정 값은 한 곳에서 계산하고 그대로 내보낸다: `ConversationResult.context_tokens`(새 칸, 사용량을 받은 답변의 Turn에서만 값,
+  그 밖에는 None)가 압축 판정에 쓴 값과 같다. host는 이 값을 화면에 쓴다(PIA /status). 모델 호출 하나의 사용량
+  (`GeneratedAnswer.usage`)은 그 호출의 값 그대로 둔다: 마지막 호출만 커진 Turn에서 둘이 다르기 때문이다(계획 검토 P2).
+  사용량이 없으면 지금처럼 추정으로 판정하고 `context_tokens`는 None이다.
 - 압축 기준(PIA 모델 표: Haiku 100,000)과 압축 방식(최근 Turn 보존, 20,000자, Summary 10,000자)은 그대로다.
 
 ## 불변식
@@ -99,6 +101,8 @@
 - 도구 목록이 확인 대기가 있든 없든 같다. 답변만 받는 호출에 같은 도구 + `tool_choice: none`. 대기 없이 confirm을 부르면 거절,
   실행 없음.
 - 압축 판정: 도구를 부른 Turn은 첫 호출 입력 + 답변 출력. 도구 없는 Turn은 지금 값과 같다.
+- `ConversationResult.context_tokens`가 판정 값과 같다. 도구 결과로 마지막 호출만 커진 Turn(첫 입력 95,000, 마지막 총 110,000,
+  출력 1,000)에서 96,000이고 압축하지 않는다.
 - 기존 테스트 전체, ruff. README 3절(그림·순서·캐시), 4절(압축 판정), 지원 계약(프롬프트 캐시).
 
 ## 릴리스
