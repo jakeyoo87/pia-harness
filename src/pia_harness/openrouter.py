@@ -486,9 +486,10 @@ def apply_cache(
     reaches OpenRouter. marks are the messages whose end is a point the next
     requests start from (the end of the earlier Turns, or of material several
     requests share).
-    - openai: OpenAI caches the longest shared beginning by itself, so the order
-      of the messages is enough; prompt_cache_key keeps requests with the same
-      key on the same cache.
+    - openai: OpenAI caches without marks; prompt_cache_key keeps requests with
+      the same key on the same cache. (Measured 2026-12-13 with luna: the fixed
+      beginning and the next call within a Turn were cached, earlier Turns from
+      one Turn to the next were not.)
     - anthropic: Anthropic caches only at marked points: the end of the first
       system message (tools come before system, so the tool definitions and the
       instructions), the end of each marked message, and the end of the request
