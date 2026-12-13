@@ -13,6 +13,7 @@ import httpx
 from pia_harness import (
     AssembledPromptContext,
     CompletedTurn,
+    ContextUsage,
     CurrentMemoryInput,
     MemoryReviewAction,
     MemoryReviewRequest,
@@ -359,10 +360,99 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             anthropic["messages"][0]["content"],
         )
         self.assertEqual("system", anthropic["messages"][0]["role"])
-        self.assertEqual(openai["messages"][1:], anthropic["messages"][1:])
+        # The end of the earlier Turns (the last earlier answer) is marked too;
+        # every other message is as OpenAI gets it.
+        end = max(
+            index
+            for index, message in enumerate(openai["messages"])
+            if message["role"] == "assistant" and isinstance(message["content"], str)
+        )
+        self.assertEqual("과거 답변", openai["messages"][end]["content"])
+        self.assertEqual(
+            [
+                {
+                    "type": "text",
+                    "text": "과거 답변",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            anthropic["messages"][end]["content"],
+        )
+        for index in range(1, len(openai["messages"])):
+            if index != end:
+                self.assertEqual(
+                    openai["messages"][index], anthropic["messages"][index]
+                )
         self.assertEqual(openai["session_id"], anthropic["session_id"])
         self.assertNotIn("prompt_cache_key", anthropic)
         self.assertTrue(anthropic["provider"]["require_parameters"])
+
+    async def test_read_json_marks_the_end_of_what_requests_share(self) -> None:
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return chat_response(json.dumps({"ok": True}))
+
+        three = [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "shared material"},
+            {"role": "user", "content": "this request"},
+        ]
+        haiku = self.adapter(handler, model_id="anthropic/claude-haiku-5.5")
+        luna = self.adapter(handler, model_id="openai/gpt-6-luna")
+        await haiku.read_json(three, "kind", {"type": "object"})
+        await haiku.read_json(three[::2], "kind", {"type": "object"})
+        await luna.read_json(three, "kind", {"type": "object"})
+        marked, two, openai = (request["messages"] for request in requests)
+
+        # Three or more: the system and the message before the last are marked.
+        self.assertEqual(
+            [True, True, False], [isinstance(m["content"], list) for m in marked]
+        )
+        self.assertEqual("shared material", marked[1]["content"][0]["text"])
+        self.assertEqual([True, False], [isinstance(m["content"], list) for m in two])
+        # OpenAI finds the shared beginning itself: nothing marked.
+        self.assertEqual(three, openai)
+
+    async def test_an_answer_only_call_keeps_the_tools_and_forbids_them(self) -> None:
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return chat_response(answer_content())
+
+        adapter = self.adapter(handler, model_id="anthropic/claude-haiku-5.5")
+        tool = ReadToolDefinition("search", "Search.", AsyncMock())
+        for answer_only in (False, True):
+            await adapter.generate_reply(
+                AssembledPromptContext(
+                    answer_parts(), 10, 900, "member-a", (tool,), answer_only
+                )
+            )
+        normal, answer = requests
+        self.assertEqual(normal["tools"], answer["tools"])
+        self.assertEqual("auto", normal["tool_choice"])
+        self.assertEqual("none", answer["tool_choice"])
+
+    async def test_tool_call_replies_carry_their_usage(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return chat_response(
+                None,
+                tool_calls=[tool_call("c1", "search", "{}")],
+                usage={
+                    "prompt_tokens": 900,
+                    "completion_tokens": 20,
+                    "total_tokens": 920,
+                },
+            )
+
+        adapter = self.adapter(handler)
+        tool = ReadToolDefinition("search", "Search.", AsyncMock())
+        reply = await adapter.generate_reply(
+            AssembledPromptContext(answer_parts(), 10, 900, "member-a", (tool,))
+        )
+        self.assertEqual(ContextUsage("vendor/exact-model", 920, 900, 20), reply.usage)
 
     async def test_other_providers_send_only_a_session_id(self) -> None:
         requests = []

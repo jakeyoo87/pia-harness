@@ -138,13 +138,14 @@ class PromptContextAssemblerTest(unittest.TestCase):
         self.assertEqual(
             (
                 PromptContextKind.SYSTEM,
-                PromptContextKind.MEMORY,
                 PromptContextKind.SUMMARY,
                 PromptContextKind.USER_TURN,
                 PromptContextKind.ASSISTANT_TURN,
                 PromptContextKind.USER_TURN,
                 PromptContextKind.ASSISTANT_TURN,
                 PromptContextKind.HARNESS_NOTE,
+                # What changes between requests comes after the earlier Turns.
+                PromptContextKind.MEMORY,
                 PromptContextKind.CURRENT_USER,
             ),
             tuple(part.kind for part in result.parts),
@@ -152,23 +153,23 @@ class PromptContextAssemblerTest(unittest.TestCase):
         self.assertEqual(
             (
                 "PIA system policy",
-                "장기투자를 선호함",
                 "이전 대화 요약",
                 "첫 질문",
                 "첫 답변",
                 "둘째 질문",
                 "둘째 답변",
                 EARLIER_TURNS_NOTE,
+                "장기투자를 선호함",
                 "현재 질문",
             ),
             tuple(part.content for part in result.parts),
         )
         self.assertEqual(PromptTrust.TRUSTED_INSTRUCTION, result.parts[0].trust)
-        self.assertEqual(PromptTrust.TRUSTED_INSTRUCTION, result.parts[-2].trust)
+        self.assertEqual(PromptTrust.TRUSTED_INSTRUCTION, result.parts[-3].trust)
         self.assertTrue(
             all(
                 part.trust is PromptTrust.UNTRUSTED_DATA
-                for part in (*result.parts[1:-2], result.parts[-1])
+                for part in (*result.parts[1:-3], *result.parts[-2:])
             )
         )
         self.assertEqual((result.parts,), tuple(counted))
@@ -176,6 +177,29 @@ class PromptContextAssemblerTest(unittest.TestCase):
         self.assertEqual(9_000, result.input_budget)
         self.assertFalse(hasattr(result, "context_limit"))
         self.assertFalse(hasattr(result, "reserved_response_tokens"))
+
+    def test_the_host_document_and_memory_follow_the_earlier_turns(self) -> None:
+        # They change between requests; the earlier Turns before them stay the
+        # same, so the prompt cache keeps them.
+        result = self.assemble(lambda parts: 1, host_document="투자 운영 현황")
+        kinds = [part.kind for part in result.parts]
+        self.assertEqual(
+            [
+                PromptContextKind.HARNESS_NOTE,
+                PromptContextKind.HOST_DOCUMENT,
+                PromptContextKind.MEMORY,
+                PromptContextKind.CURRENT_USER,
+            ],
+            kinds[-4:],
+        )
+        self.assertLess(
+            max(
+                i
+                for i, kind in enumerate(kinds)
+                if kind is PromptContextKind.ASSISTANT_TURN
+            ),
+            kinds.index(PromptContextKind.HOST_DOCUMENT),
+        )
 
     def test_a_summary_alone_still_closes_earlier_turns(self) -> None:
         # Turns past their retention are gone while the Summary stays.
@@ -186,14 +210,14 @@ class PromptContextAssemblerTest(unittest.TestCase):
         self.assertEqual(
             (
                 PromptContextKind.SYSTEM,
-                PromptContextKind.MEMORY,
                 PromptContextKind.SUMMARY,
                 PromptContextKind.HARNESS_NOTE,
+                PromptContextKind.MEMORY,
                 PromptContextKind.CURRENT_USER,
             ),
             tuple(part.kind for part in result.parts),
         )
-        self.assertEqual(EARLIER_TURNS_NOTE, result.parts[-2].content)
+        self.assertEqual(EARLIER_TURNS_NOTE, result.parts[2].content)
 
     def test_optional_empty_context_is_omitted(self) -> None:
         empty_memory = MemoryDocument(
@@ -269,7 +293,10 @@ class PromptContextAssemblerTest(unittest.TestCase):
             {"conversation": ConversationContext(None, (wrong_turn_session,))},
         )
         for overrides in cases:
-            with self.subTest(overrides=overrides), self.assertRaises(PromptContextValidationError):
+            with (
+                self.subTest(overrides=overrides),
+                self.assertRaises(PromptContextValidationError),
+            ):
                 self.assemble(count, **overrides)
         self.assertEqual([], calls)
 
@@ -322,7 +349,10 @@ class PromptContextAssemblerTest(unittest.TestCase):
             {"token_budget": None},
         )
         for overrides in invalid_calls:
-            with self.subTest(overrides=overrides), self.assertRaises(PromptContextValidationError):
+            with (
+                self.subTest(overrides=overrides),
+                self.assertRaises(PromptContextValidationError),
+            ):
                 self.assemble(lambda parts: 1, **overrides)
 
         for result in (-1, 1.5, True):

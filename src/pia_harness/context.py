@@ -52,8 +52,11 @@ class AssembledPromptContext:
     estimated_input_tokens: int
     input_budget: int
     user_key: str = ""
-    # The tools this request offers the model; none means it must answer.
+    # The tools this request shows the model. The list stays the same through
+    # a conversation (a changed list loses the whole prompt cache); answer_only
+    # asks for an answer without letting the model call them.
     tools: tuple[ToolSpec, ...] = ()
+    answer_only: bool = False
 
 
 class ToolSpec(Protocol):
@@ -100,6 +103,7 @@ class PromptContextAssembler:
         note: str | None = None,
         closing_note: str | None = None,
         host_document: str | None = None,
+        answer_only: bool = False,
     ) -> AssembledPromptContext:
         user_key = _required_text("user_key", user_key)
         session_id = _required_text("session_id", session_id)
@@ -141,7 +145,7 @@ class PromptContextAssembler:
                 "count_input_tokens must return a non-negative integer"
             )
         return AssembledPromptContext(
-            parts, estimated_input_tokens, input_budget, user_key, tools
+            parts, estimated_input_tokens, input_budget, user_key, tools, answer_only
         )
 
 
@@ -163,22 +167,6 @@ def _parts(
             PromptTrust.TRUSTED_INSTRUCTION,
         )
     ]
-    if host_document is not None and host_document.strip():
-        parts.append(
-            PromptContextPart(
-                PromptContextKind.HOST_DOCUMENT,
-                host_document,
-                PromptTrust.UNTRUSTED_DATA,
-            )
-        )
-    if memory is not None and memory.memory_text.strip():
-        parts.append(
-            PromptContextPart(
-                PromptContextKind.MEMORY,
-                memory.memory_text,
-                PromptTrust.UNTRUSTED_DATA,
-            )
-        )
     if conversation.summary is not None:
         parts.append(
             PromptContextPart(
@@ -207,6 +195,25 @@ def _parts(
         )
     if conversation.summary is not None or conversation.turns:
         parts.append(_note(EARLIER_TURNS_NOTE))
+    # What changes between requests comes after the earlier Turns, which stay
+    # the same while the conversation goes on: a changed document or Memory
+    # then leaves the earlier Turns in the prompt cache.
+    if host_document is not None and host_document.strip():
+        parts.append(
+            PromptContextPart(
+                PromptContextKind.HOST_DOCUMENT,
+                host_document,
+                PromptTrust.UNTRUSTED_DATA,
+            )
+        )
+    if memory is not None and memory.memory_text.strip():
+        parts.append(
+            PromptContextPart(
+                PromptContextKind.MEMORY,
+                memory.memory_text,
+                PromptTrust.UNTRUSTED_DATA,
+            )
+        )
     parts.append(
         PromptContextPart(
             PromptContextKind.CURRENT_USER,

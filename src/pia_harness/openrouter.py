@@ -209,7 +209,12 @@ class OpenRouterModelAdapter:
         if not isinstance(context, AssembledPromptContext):
             raise ValueError("context must be an AssembledPromptContext")  # noqa: TRY004 - ValueError is the contract
         payload = self._reply_payload(context.parts, context.tools)
-        apply_cache(payload, self.model_id, context.user_key)
+        if context.answer_only and context.tools:
+            # The same tools as the other calls, so the cached beginning stays.
+            payload["tool_choice"] = "none"
+        apply_cache(
+            payload, self.model_id, context.user_key, _history_end(payload["messages"])
+        )
         offered = {tool.name for tool in context.tools}
         return await self._retry_async(
             lambda: self._reply_once(context, payload, offered)
@@ -228,7 +233,10 @@ class OpenRouterModelAdapter:
             schema=schema,
             output_token_limit=self.token_budget.response_tokens,
         )
-        apply_cache(payload, self.model_id, schema_name)
+        # The last message is what differs between such requests; the one
+        # before it ends what they share (PIA: the day's market material).
+        shared = (len(messages) - 2,) if len(messages) >= 3 else ()
+        apply_cache(payload, self.model_id, schema_name, shared)
 
         async def generate_once() -> dict[str, Any]:
             try:
@@ -253,15 +261,20 @@ class OpenRouterModelAdapter:
     ) -> ModelReply:
         envelope = await self._post_async(payload)
         calls, content, response_model, usage = _reply_result(envelope)
-        if calls:
-            if not offered:
-                raise OpenRouterModelError("openrouter.invalid_output", retryable=True)
-            return ModelReply(tool_calls=calls)
         context_usage = (
             None
             if usage is None
-            else ContextUsage(response_model, usage["total_tokens"])
+            else ContextUsage(
+                response_model,
+                usage["total_tokens"],
+                usage["prompt_tokens"],
+                usage["completion_tokens"],
+            )
         )
+        if calls:
+            if not offered:
+                raise OpenRouterModelError("openrouter.invalid_output", retryable=True)
+            return ModelReply(tool_calls=calls, usage=context_usage)
         estimated_total = (
             self.count_input_tokens(context.parts, context.tools)
             + conservative_token_estimate(content)
@@ -463,19 +476,23 @@ class OpenRouterModelAdapter:
         return _response_payload(response)
 
 
-def apply_cache(payload: dict[str, Any], model_id: str, key: str) -> None:
+def apply_cache(
+    payload: dict[str, Any], model_id: str, key: str, marks: tuple[int, ...] = ()
+) -> None:
     """Add the prompt cache of the model's provider to a request about to be sent.
 
     The provider is the model name's prefix, so changing the model name changes
     the cache with it. The key is hashed: the caller's key (a member key) never
-    reaches OpenRouter.
-    - openai: OpenAI caches any shared prefix by itself; prompt_cache_key keeps
-      requests with the same key on the same cache.
-    - anthropic: Anthropic caches only at marked points. One at the end of the
-      first system message (tools come before system, so the tool definitions
-      and the instructions) serves requests whose bodies differ; the top-level
-      one marks the end of the request, which the next call in the same Turn
-      extends after a tool call.
+    reaches OpenRouter. marks are the messages whose end is a point the next
+    requests start from (the end of the earlier Turns, or of material several
+    requests share).
+    - openai: OpenAI caches the longest shared beginning by itself, so the order
+      of the messages is enough; prompt_cache_key keeps requests with the same
+      key on the same cache.
+    - anthropic: Anthropic caches only at marked points: the end of the first
+      system message (tools come before system, so the tool definitions and the
+      instructions), the end of each marked message, and the end of the request
+      (the top-level one), which the next call in the same Turn extends.
     - others: session_id only, which keeps one key on one provider.
     """
     provider = model_id.split("/", 1)[0]
@@ -488,22 +505,34 @@ def apply_cache(payload: dict[str, Any], model_id: str, key: str) -> None:
     elif provider == "anthropic":
         payload["cache_control"] = dict(_EPHEMERAL)
         messages = payload["messages"]
-        first = messages[0]
-        if first["role"] == "system" and isinstance(first["content"], str):
-            # A new list and message: the caller's messages are left as given.
-            payload["messages"] = [
-                {
-                    **first,
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": first["content"],
-                            "cache_control": dict(_EPHEMERAL),
-                        }
-                    ],
-                },
-                *messages[1:],
-            ]
+        points = set(marks)
+        if messages[0]["role"] == "system":
+            points.add(0)
+        # A new list and new marked messages: the caller's are left as given.
+        payload["messages"] = [
+            _marked(message) if index in points else message
+            for index, message in enumerate(messages)
+        ]
+
+
+def _history_end(messages: list[dict[str, Any]]) -> tuple[int, ...]:
+    """The last earlier Turn's answer: the earlier Turns are read the same way
+    from the store on every request, so the next Turn starts from there. This
+    Turn's own assistant messages are tool calls without text."""
+    answers = [
+        index
+        for index, message in enumerate(messages)
+        if message["role"] == "assistant" and isinstance(message["content"], str)
+    ]
+    return (answers[-1],) if answers else ()
+
+
+def _marked(message: dict[str, Any]) -> dict[str, Any]:
+    content = message["content"]
+    if not isinstance(content, str):
+        return message
+    block = {"type": "text", "text": content, "cache_control": dict(_EPHEMERAL)}
+    return {**message, "content": [block]}
 
 
 _EPHEMERAL = {"type": "ephemeral"}

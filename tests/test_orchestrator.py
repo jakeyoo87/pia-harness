@@ -15,6 +15,7 @@ from pia_harness import (
     MESSAGE_SEPARATOR,
     ActiveSession,
     Choices,
+    ContextUsage,
     ConversationAbandoned,
     ConversationContext,
     ConversationOrchestrator,
@@ -1303,8 +1304,10 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
             # The tool name and the error class only, never the message.
             self.assertEqual(
                 [
-                    ("WARNING:pia_harness:harness.tool_failed tool=search "
-                     f"error_type={error}")
+                    (
+                        "WARNING:pia_harness:harness.tool_failed tool=search "
+                        f"error_type={error}"
+                    )
                 ],
                 logs.output,
             )
@@ -1390,6 +1393,87 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
 
     # --- Limits ------------------------------------------------------------------
 
+    # --- Conversation size for Compaction --------------------------------------
+
+    async def test_compaction_reads_the_stored_conversation_not_this_turns_results(
+        self,
+    ) -> None:
+        # Review case: the first call reads 95,000 tokens; a long tool result makes
+        # the last call 110,000 in total with a 1,000-token answer. The stored
+        # conversation is 96,000, so nothing compacts at 100,000.
+        first = ModelReply(
+            tool_calls=(ToolCall("search", '{"query": "q"}', "c1"),),
+            usage=ContextUsage("model", 95_100, 95_000, 100),
+        )
+        answer = ModelReply(
+            answer=GeneratedAnswer(
+                "answer",
+                "model",
+                110_000,
+                ContextUsage("model", 110_000, 109_000, 1_000),
+            )
+        )
+        result = await self.orchestrator(
+            self.script(first, answer),
+            read_tools=(self.search(),),
+        ).submit(user_key="user", message="question", accepted_at=self.now)
+
+        self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
+        self.assertEqual(96_000, result.context_tokens)
+        check = next(values for name, values in self.compactor.calls if name == "check")
+        self.assertEqual(ContextUsage("model", 96_000), check["usage"])
+
+    async def test_an_answer_without_tools_is_its_own_size(self) -> None:
+        answer = ModelReply(
+            answer=GeneratedAnswer(
+                "answer", "model", 50_000, ContextUsage("model", 50_000, 49_000, 1_000)
+            )
+        )
+        result = await self.orchestrator(self.script(answer)).submit(
+            user_key="user", message="question", accepted_at=self.now
+        )
+        self.assertEqual(50_000, result.context_tokens)
+
+    async def test_without_usage_there_is_no_size_and_the_estimate_decides(
+        self,
+    ) -> None:
+        result = await self.orchestrator(self.script("answer")).submit(
+            user_key="user", message="question", accepted_at=self.now
+        )
+        self.assertIsNone(result.context_tokens)
+        check = next(values for name, values in self.compactor.calls if name == "check")
+        self.assertIsNone(check["usage"])
+
+    async def test_a_confirmed_turn_is_sized_from_its_confirm_call(self) -> None:
+        def confirm(context):
+            return ModelReply(
+                tool_calls=tuple(
+                    ToolCall(name, json.dumps(arguments), f"k{index}")
+                    for index, (name, arguments) in enumerate(
+                        self.confirm_waiting(context)
+                    )
+                ),
+                usage=ContextUsage("model", 20_050, 20_000, 50),
+            )
+
+        done = ModelReply(
+            answer=GeneratedAnswer(
+                "주문했어요.",
+                "model",
+                40_000,
+                ContextUsage("model", 40_000, 39_700, 300),
+            )
+        )
+        orchestrator = self.orchestrator(
+            self.script([("order", {"name": "Samsung"})], "준비했어요.", confirm, done),
+            execution_tools=(self.order_tool(),),
+        )
+        await orchestrator.submit(user_key="user", message="사줘", accepted_at=self.now)
+        result = await orchestrator.submit(
+            user_key="user", message="네", accepted_at=self.now + timedelta(seconds=5)
+        )
+        self.assertEqual(20_300, result.context_tokens)
+
     async def test_research_deadline_answers_without_tools(self) -> None:
         contexts = []
 
@@ -1407,7 +1491,9 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
         final = contexts[-1]
-        self.assertEqual((), final.tools)
+        # Answer only: the same tools, so the cached beginning stays.
+        self.assertTrue(final.answer_only)
+        self.assertEqual(contexts[0].tools, final.tools)
         self.assertEqual(["Not finished: the research time ran out."], _results(final))
         self.assertEqual([RESEARCH_LIMIT_NOTICE], _notes(final))
         self.assertEqual([("user", "partial answer")], self.delivered)
@@ -1430,7 +1516,9 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["0", "1"], queries)
         final = contexts[-1]
         self.assertEqual("Not run: the research limit was reached.", _results(final)[2])
-        self.assertEqual((), final.tools)
+        # Answer only: the same tools, so the cached beginning stays.
+        self.assertTrue(final.answer_only)
+        self.assertEqual(contexts[0].tools, final.tools)
         self.assertEqual([RESEARCH_LIMIT_NOTICE], _notes(final))
 
     # --- Tool definitions -------------------------------------------------------
@@ -1477,9 +1565,12 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(OrchestratorStatus.DELIVERED, first.status)
         self.assertEqual([], executed)
-        self.assertNotIn("confirm", [tool.name for tool in contexts[0].tools])
+        # confirm is always offered (one tool list); with nothing waiting it is refused.
+        self.assertIn("confirm", [tool.name for tool in contexts[0].tools])
         # After a draft the model answers without tools, told the question is added.
-        self.assertEqual((), contexts[1].tools)
+        # Answer only: the same tools, so the cached beginning stays.
+        self.assertTrue(contexts[1].answer_only)
+        self.assertEqual(contexts[0].tools, contexts[1].tools)
         self.assertIn("do not ask it yourself", _results(contexts[1])[0])
         # The user gets the question last; the Turn keeps only the model's
         # answer, so later Turns never show the model a question it did not write.
@@ -1508,7 +1599,7 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         await orchestrator.submit(
             user_key="user", message="응", accepted_at=self.now + timedelta(minutes=2)
         )
-        self.assertNotIn("confirm", [tool.name for tool in contexts[4].tools])
+        self.assertEqual(contexts[0].tools, contexts[4].tools)
         self.assertEqual(1, len(executed))
 
     async def test_several_orders_are_confirmed_one_by_one(self) -> None:
@@ -1667,7 +1758,7 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         late = await orchestrator.submit(
             user_key="user", message="yes", accepted_at=self.now + timedelta(minutes=6)
         )
-        self.assertNotIn("confirm", [tool.name for tool in contexts[-1].tools])
+        self.assertEqual(contexts[0].tools, contexts[-1].tools)
         self.assertIn(CONFIRMATION_EXPIRED_NOTICE, late.final_text)
         self.assertEqual([], executed)
 
@@ -1761,7 +1852,7 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await orchestrator.clear_if_idle("user"))
         later = self.now + timedelta(minutes=1)
         await orchestrator.submit(user_key="user", message="응", accepted_at=later)
-        self.assertNotIn("confirm", [tool.name for tool in contexts[4].tools])
+        self.assertEqual(contexts[0].tools, contexts[4].tools)
         await orchestrator.submit(user_key="other", message="응", accepted_at=later)
         self.assertEqual(['{"name": "Hynix"}'], executed)
 
@@ -1895,7 +1986,9 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(['{"market": "금리 인하 기대"}'], executed)
         self.assertIn("do not say it is already saved", _results(contexts[1])[0])
         self.assertNotIn("do not ask it yourself", _results(contexts[1])[0])
-        self.assertEqual((), contexts[1].tools)
+        # Answer only: the same tools, so the cached beginning stays.
+        self.assertTrue(contexts[1].answer_only)
+        self.assertEqual(contexts[0].tools, contexts[1].tools)
         self.assertEqual(
             "시장 판단을 바꿨어요.\n\nPlan saved as version 1.", result.final_text
         )
@@ -1910,7 +2003,7 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         await orchestrator.submit(
             user_key="user", message="응", accepted_at=self.now + timedelta(minutes=1)
         )
-        self.assertNotIn("confirm", [tool.name for tool in contexts[2].tools])
+        self.assertEqual(contexts[0].tools, contexts[2].tools)
         self.assertEqual(1, len(executed))
 
     async def test_a_failed_action_without_confirmation_is_reported(self) -> None:
@@ -2412,10 +2505,12 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
             [
                 (
                     "user",
-                    (f"SK하이닉스 36.8% [1]({found}), 삼성전자 23.9% [2]({given}).\n"
-                     f"기준일은 8월 ETF쇼핑 [1]({found}). 참고 와 다른 곳. "
-                     f"앞서 본 비중 [2]({given})\n\n"
-                     f"출처\n[1]({found})"),
+                    (
+                        f"SK하이닉스 36.8% [1]({found}), 삼성전자 23.9% [2]({given}).\n"
+                        f"기준일은 8월 ETF쇼핑 [1]({found}). 참고 와 다른 곳. "
+                        f"앞서 본 비중 [2]({given})\n\n"
+                        f"출처\n[1]({found})"
+                    ),
                 )
             ],
             self.delivered,

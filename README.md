@@ -126,11 +126,11 @@ Harness는 도구에 직접 요청하고 결과를 받아 다음 호출에 연�
 Context 구성
   System 지침      (host 지침 + Harness 공통 지침)
   도구 정의        (등록된 도구와 기본 도구의 이름·설명·인자 schema)
-  Host 문서        (host가 사용자별로 주는 문서, 있으면. PIA: 투자 운영 현황)
-  Memory
   Summary
   이전 완료 Turns  (사용자 요청 + 도구 호출·결과 + 최종 답변)
   · 이전 Turns 끝 표시 (이전 대화가 있으면)
+  Host 문서        (host가 사용자별로 주는 문서, 있으면. PIA: 투자 운영 현황)
+  Memory
   이번 사용자 요청  (받은 시각 줄 포함)
   · 확인 대기 목록  (있으면)
   이번 Turn의 도구 결과 (있다면)
@@ -147,9 +147,9 @@ Context 구성
 
 System 지침은 host가 준 규칙 뒤에 Harness 공통 지침(`AGENT_INSTRUCTION`: 조사·근거·인용 규칙, → 6.1)을 붙인 system 메시지 하나다.
 
-**도구 정의**는 host가 등록한 도구와 기본 도구(memory·choices, 확인 대기가 있으면 confirm)의 이름·설명·인자 schema다. 메시지가 아니라 요청의 `tools` 필드로, 도구를 쓸 수 있는 모델 호출마다 함께 가며 그 Turn에 쓰지 않는 도구도 들어간다. 조사 한도에 닿은 뒤, 실행 도구가 준비를 마친 뒤, 실행한 뒤의 마지막 답변 호출에는 도구 없이 부른다. 모델은 이것을 지침처럼 읽고 입력 토큰에도 들어가므로, 도구를 늘릴수록 호출마다의 고정분이 커진다. 도구 하나의 사양과 사용 규칙은 System 지침이 아니라 그 도구의 설명에 둔다(→ 6.0). 그래야 도구를 등록할 때만 들어간다.
+**도구 정의**는 host가 등록한 도구와 기본 도구(memory·choices·confirm)의 이름·설명·인자 schema다. 메시지가 아니라 요청의 `tools` 필드로, 대화의 모든 모델 호출에 같은 목록이 간다. 그 Turn에 쓰지 않는 도구도, 확인 대기가 없을 때의 confirm도 들어간다(대기 없이 부르면 거절된다). 조사 한도에 닿은 뒤, 실행 도구가 준비를 마친 뒤, 실행한 뒤의 마지막 답변 호출도 같은 도구를 보내고 `tool_choice: "none"`으로 답만 받는다. 도구는 요청 맨 앞이라 목록이 바뀌면 프롬프트 캐시가 모두 빠지기 때문이다. 모델은 이것을 지침처럼 읽고 입력 토큰에도 들어가므로, 도구를 늘릴수록 호출마다의 고정분이 커진다. 도구 하나의 사양과 사용 규칙은 System 지침이 아니라 그 도구의 설명에 둔다(→ 6.0). 그래야 도구를 등록할 때만 들어간다.
 
-**Host 문서**는 host가 사용자별로 관리하는 문서 하나다(`context_document(user_key) → str | None`, 선택). 생성 작업 시작 때 한 번 읽어 그 작업의 모든 모델 호출(확인 뒤 답변 포함)에 같은 내용을 쓰고, 지침이 아닌 데이터로 넣는다(PIA: 투자 운영 현황). Orchestrator는 전달받은 문서 자체를 저장·수정하지 않으며 Compaction·Summary·Memory 작성에도 넣지 않는다. 읽기 실패는 생성 실패다. Memory는 오래 기억할 사용자 정보, Summary는 오래된 대화의 요약이며, 셋 다 없으면 Context에서 생략한다. 이전 Turns·이번 요청·도구 결과도 모델이 참고할 데이터이지 System 지침이 아니다.
+순서는 요청 사이에 그대로인 것을 앞에, 바뀌는 것을 뒤에 둔다. 이전 Turns는 같은 저장 상태에서 요청마다 똑같이 읽히고, Host 문서와 Memory는 Turn 사이에 바뀔 수 있어 이전 Turns 뒤에 둔다. 그래서 문서가 바뀌어도 앞의 이력은 프롬프트 캐시로 읽힌다(지원 계약의 프롬프트 캐시). **Host 문서**는 host가 사용자별로 관리하는 문서 하나다(`context_document(user_key) → str | None`, 선택). 생성 작업 시작 때 한 번 읽어 그 작업의 모든 모델 호출(확인 뒤 답변 포함)에 같은 내용을 쓰고, 지침이 아닌 데이터로 넣는다(PIA: 투자 운영 현황). Orchestrator는 전달받은 문서 자체를 저장·수정하지 않으며 Compaction·Summary·Memory 작성에도 넣지 않는다. 읽기 실패는 생성 실패다. Memory는 오래 기억할 사용자 정보, Summary는 오래된 대화의 요약이며, 셋 다 없으면 Context에서 생략한다. 이전 Turns·이번 요청·도구 결과도 모델이 참고할 데이터이지 System 지침이 아니다.
 
 모델을 부르기 전에는 크기를 확인하지 않는다. 답변 뒤 Compaction(→ 4)이 대화를 모델 한도보다 훨씬 작게 유지하고, 그래도 한도를 넘는 요청은 모델이 거절한다(모델 오류로 끝남). 크기 판정은 코드가 하고, Summary 생성에 LLM을 사용한다.
 
@@ -162,8 +162,9 @@ System 지침은 host가 준 규칙 뒤에 Harness 공통 지침(`AGENT_INSTRUCT
 Turn은 한 번의 사용자 요청, 그 과정의 도구 호출·결과, 최종 답변을 묶은 기록이다. Memory는 오래 기억할 사용자 정보이고, Summary는 오래된 대화의 압축본이다. 서로 다른 데이터다.
 
 ```text
-답변을 보내고 Turn을 저장한 뒤, 마지막 모델 호출의 크기를 코드로 확인
-(모델이 알려 준 실제 사용량 usage.total_tokens; 없으면 요청 바이트로 추정)
+답변을 보내고 Turn을 저장한 뒤, 저장된 대화의 크기를 코드로 확인
+(모델이 알려 준 실제 사용량: 이번 Turn 첫 호출의 입력 + 답변의 출력;
+ 없으면 요청 바이트로 추정)
   ├─ 128K 토큰 미만 → 그대로 둠
   └─ 128K 이상
        ↓
@@ -184,7 +185,7 @@ Turn은 한 번의 사용자 요청, 그 과정의 도구 호출·결과, 최종
       · 실패: 기존 Summary와 원본 Turns를 그대로 유지
 ```
 
-답변 뒤에 하는 이유는 요약 LLM 호출을 사용자가 기다리지 않게 하기 위해서다. 실행 확정 상태에서 하므로 그동안 온 새 메시지는 기다린다. 답변 전달과 저장이 끝난 뒤라, Compaction이 실패해도 결과는 전달됨(`DELIVERED`, `compaction_failed`)이다. 기준 크기는 `CompactionPolicy`의 `trigger_tokens`(기본 128,000)다. Summary 길이는 `summary_chars`(기본 10,000자), 가장 최근 Turn 앞에 더 남기는 최근 Turns 몫은 `tail_chars`(기본 20,000자)다. 기준은 모델이 세어 주는 토큰이고, Harness가 직접 재는 두 크기는 글자 수다(Harness는 토큰을 셀 수 없다). Summary 출력 토큰 상한(`max_tokens`)은 글자 한도의 두 배로 둔다. 모델이 폭주할 때 비용·시간을 막는 여유 있는 상한일 뿐 1만 자를 보장하지는 않는다(한국어는 한 글자가 여러 토큰일 수 있다). 출력이 잘리면 Compaction이 실패하고 기존 Summary와 Turns는 그대로 남는다. 실제 출력 토큰은 측정에서 확인한다. 압축 직후 Context는 매 호출 고정분인 시스템 지침·도구 정의 + Host 문서(PIA: 투자 운영 현황) + Memory(목표 2천 자, 최대 4천 자) + Summary(최대 1만 자) + 최근 Turns(가장 최근 Turn은 크기와 관계없이 남음)다. 고정분은 host의 지침과 도구를 늘릴수록 커진다. 기준을 128K로 둔 것은 비용 때문이다(2026-10-03): Context는 압축 직후 크기와 기준 사이를 오가므로 호출당 평균 입력이 256K일 때의 대략 절반이다. 압축은 더 자주 일어나지만 1회 비용도 작아진다. 모델 한도의 비율이 아니라 크기로 정한다. 모델 한도(luna 105만 토큰)는 매 Turn 다시 보낼 만한 크기보다 훨씬 크고, Context가 클수록 매 호출이 전체를 다시 읽어 느려지고 비싸지기 때문이다. `ModelTokenBudget`의 `context_limit`은 모델의 실제 한도로 둔다. `trigger_tokens`가 입력 예산(한도에서 답변용 예약을 뺀 값) 이상이면 설정 오류이며, 답변 뒤 확인 때마다 실패해 `compaction_failed`로 보고된다.
+답변 뒤에 하는 이유는 요약 LLM 호출을 사용자가 기다리지 않게 하기 위해서다. 실행 확정 상태에서 하므로 그동안 온 새 메시지는 기다린다. 답변 전달과 저장이 끝난 뒤라, Compaction이 실패해도 결과는 전달됨(`DELIVERED`, `compaction_failed`)이다. 크기는 이번 Turn 첫 모델 호출의 입력 토큰과 답변의 출력 토큰을 더한 값이다. 첫 호출에는 이번 Turn의 도구 결과가 아직 없어서, 다음 요청이 싣게 될 대화 크기에 가깝다. 마지막 호출의 총 사용량은 이번 Turn에만 보고 저장하지 않는 도구 결과(검색 설명, 문서 전체)까지 세어, 저장된 대화가 작아도 압축하게 만든다. 이 값은 `ConversationResult.context_tokens`로 host에도 간다(PIA: /status). 모델 호출 하나의 사용량(`GeneratedAnswer.usage`)은 그 호출의 값 그대로다. 기준 크기는 `CompactionPolicy`의 `trigger_tokens`(기본 128,000)다. Summary 길이는 `summary_chars`(기본 10,000자), 가장 최근 Turn 앞에 더 남기는 최근 Turns 몫은 `tail_chars`(기본 20,000자)다. 기준은 모델이 세어 주는 토큰이고, Harness가 직접 재는 두 크기는 글자 수다(Harness는 토큰을 셀 수 없다). Summary 출력 토큰 상한(`max_tokens`)은 글자 한도의 두 배로 둔다. 모델이 폭주할 때 비용·시간을 막는 여유 있는 상한일 뿐 1만 자를 보장하지는 않는다(한국어는 한 글자가 여러 토큰일 수 있다). 출력이 잘리면 Compaction이 실패하고 기존 Summary와 Turns는 그대로 남는다. 실제 출력 토큰은 측정에서 확인한다. 압축 직후 Context는 매 호출 고정분인 시스템 지침·도구 정의 + Host 문서(PIA: 투자 운영 현황) + Memory(목표 2천 자, 최대 4천 자) + Summary(최대 1만 자) + 최근 Turns(가장 최근 Turn은 크기와 관계없이 남음)다. 고정분은 host의 지침과 도구를 늘릴수록 커진다. 기준을 128K로 둔 것은 비용 때문이다(2026-10-03): Context는 압축 직후 크기와 기준 사이를 오가므로 호출당 평균 입력이 256K일 때의 대략 절반이다. 압축은 더 자주 일어나지만 1회 비용도 작아진다. 모델 한도의 비율이 아니라 크기로 정한다. 모델 한도(luna 105만 토큰)는 매 Turn 다시 보낼 만한 크기보다 훨씬 크고, Context가 클수록 매 호출이 전체를 다시 읽어 느려지고 비싸지기 때문이다. `ModelTokenBudget`의 `context_limit`은 모델의 실제 한도로 둔다. `trigger_tokens`가 입력 예산(한도에서 답변용 예약을 뺀 값) 이상이면 설정 오류이며, 답변 뒤 확인 때마다 실패해 `compaction_failed`로 보고된다.
 
 모델을 부르기 전에는 크기를 확인하지도 압축하지도 않는다. 예전에는 호출 직전에 요청을 UTF-8 바이트로 세어 당시 기준(256K)과 비교했는데, 바이트는 실제 토큰의 서너 배라 실제로는 훨씬 작은 대화를 Turn 도중에 사용자를 기다리게 하며 압축했다(측정 2026-09-30). 128K에서 압축하면 모델 한도(105만)까지 약 88%가 남으므로 답변 뒤 확인으로 충분하다. 알려진 한계: 답변 뒤 Compaction이 계속 실패해 대화가 모델 한도를 넘으면 모델이 요청을 거절해 Turn이 모델 오류로 끝나고, 답변이 없으니 Compaction도 돌지 않는다. 그 전에 `compaction_failed`가 여러 번 보고되므로 host가 알아챈다.
 
@@ -375,7 +376,7 @@ URL별 상태 줄 + 페이지별 요약·검증된 근거(합계 약 2,000자)�
 
 - 진입점: host가 `ConversationOrchestrator`를 만들고 메시지마다 `await orchestrator.submit(user_key=..., message=..., accepted_at=...)`를 불러 `ConversationResult`를 받는다. 모델은 `OpenRouterModelAdapter`, 저장은 host가 구현한 `ConversationStore`다(검증용 `testing.ConversationStoreContract`, 참조 구현 `testing.InMemoryConversationStore`).
 - Harness는 모델 응답을 검증하고 실패 단계를 구분해 PIA에 알린다. 결과의 status는 `DELIVERED`·`SUPERSEDED`(뒤 메시지와 합쳐짐)·`ABANDONED`·`GENERATION_FAILED`·`DELIVERY_FAILED`·`PERSISTENCE_FAILED`(전달 뒤 저장 실패)·`TOOL_FAILED`(호출 묶음 처리 자체의 오류. 도구 하나의 오류는 결과 문장, → 6.0)이고, `memory_failed`·`compaction_failed`가 따로 붙는다.
-- 프롬프트 캐시: 모든 모델 요청(대화, 도구의 구조화 출력 `read_json`, Summary, Memory)에 `apply_cache(payload, model_id, key)`가 그 모델 제공사(모델 이름의 `/` 앞) 방식의 캐시를 넣는다. 모델 이름만 바꾸면 캐시 방식도 따라간다. 키는 대화가 사용자 키, 나머지는 요청 종류 이름(`read_json`의 schema 이름, `pia_rolling_summary`, `pia_memory_review`)이고 SHA-256 앞 32자로 보낸다(원문은 OpenRouter에 가지 않음). `openai/…`는 `prompt_cache_key`와 `session_id`(OpenAI는 같은 앞부분을 스스로 캐시하고, 키는 같은 캐시로 보낸다). `anthropic/…`는 지점 두 개와 `session_id`: 첫 system 메시지를 글 블록으로 바꿔 끝에 `cache_control`(Anthropic은 tools → system → messages 순으로 캐시하므로 도구 정의와 지시문까지; 본문만 다른 요청이 다시 읽는다), 그리고 요청 맨 위 `cache_control`(요청 끝; 같은 Turn에서 도구를 부른 뒤의 다음 호출이 앞 호출 전체를 다시 읽는다). 그 밖의 제공사는 `session_id`만. Turn 사이에는 받은 시각 줄과 도구 결과의 짧은 사본 때문에 다음 요청이 앞 요청을 그대로 이어 쓰지 않아, Anthropic에서는 고정 앞부분만 재사용된다(OpenAI는 가장 긴 공통 앞부분을 스스로 찾는다). 토큰 수(`count_input_tokens`)는 캐시를 넣기 전 요청으로 센다.
+- 프롬프트 캐시: 모든 모델 요청(대화, 도구의 구조화 출력 `read_json`, Summary, Memory)에 `apply_cache(payload, model_id, key, marks)`가 그 모델 제공사(모델 이름의 `/` 앞) 방식의 캐시를 넣는다. 모델 이름만 바꾸면 캐시 방식도 따라간다. 키는 대화가 사용자 키, 나머지는 요청 종류 이름(`read_json`의 schema 이름, `pia_rolling_summary`, `pia_memory_review`)이고 SHA-256 앞 32자로 보낸다(원문은 OpenRouter에 가지 않음). `openai/…`는 `prompt_cache_key`와 `session_id`(OpenAI는 같은 앞부분을 스스로 캐시하고, 키는 같은 캐시로 보낸다). `anthropic/…`는 지점 최대 세 개와 `session_id`: 첫 system 메시지 끝(Anthropic은 tools → system → messages 순으로 캐시하므로 도구 정의와 지시문까지; 본문만 다른 요청이 다시 읽는다), `marks`의 메시지 끝, 요청 맨 위 `cache_control`(요청 끝; 같은 Turn에서 도구를 부른 뒤의 다음 호출이 앞 호출 전체를 다시 읽는다). 지점을 다는 메시지는 글 블록으로 바꾼다. 대화의 mark는 마지막 이전 Turn의 답변이다: 이전 Turns는 저장소에서 요청마다 똑같이 읽히므로 다음 Turn이 거기까지(가장 최근 Turn을 뺀 이력)를 다시 읽는다. 방금 끝난 Turn은 진행 중 모양(받은 시각 줄, 도구 결과 전체)과 저장된 모양이 달라 그 Turn만 다시 읽힌다. Anthropic은 지점마다 블록 20개까지만 거슬러 찾으므로, 도구를 아주 많이 부른 Turn 다음에는 이력을 한 번 놓친다. `read_json`은 메시지가 셋 이상이면 마지막 앞 메시지가 mark다: 마지막 메시지만 요청마다 달라지는 부분이고, 그 앞은 여러 요청이 나누는 자료다(PIA: 그날의 시장 자료). 그 밖의 제공사는 `session_id`만(marks 없음). OpenAI는 가장 긴 공통 앞부분을 스스로 찾으므로 순서만으로 같은 범위가 캐시된다. 토큰 수(`count_input_tokens`)는 캐시를 넣기 전 요청으로 센다.
 - 모델 요청 재시도는 `OpenRouterModelAdapter`의 `max_attempts`(1 또는 2, 기본 1 = 재시도 없음)로 정한다. 2면 재시도할 수 있는 실패에 한 번 더 보낸다. 실패한 도구를 Harness가 자동으로 다시 실행하지 않는다.
 - 모델 호출이 실패하면(재시도 뒤에도) 답변을 지어내지 않고 실패 상태를 PIA에 전달한다. 생성·전달에 실패한 입력과 `TOOL_FAILED`의 입력은 메모리에 남아 다음 메시지와 합쳐 다시 처리된다(`clear_if_idle`로 비울 수 있음). 전달 전에 끝난 Memory 변경은 되돌리지 않는다(→ 5).
 - Harness는 등록된 도구의 입력을 확인하고 도구를 호출한다. 주문 같은 host 도구의 처리 규칙(계좌 연결·중복 주문 방지 등)은 host와 그 서비스가 최종 확인한다(PIA: pia-broker). 알려진 실패나 결과 미확정도 Harness가 도구 결과로 다뤄 모델의 다음 판단에 제공한다.

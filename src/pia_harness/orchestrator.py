@@ -222,6 +222,9 @@ class ModelReply:
 
     tool_calls: tuple[ToolCall, ...] = ()
     answer: GeneratedAnswer | None = None
+    # A tool-call step's usage (an answer carries its own); the Turn's first
+    # step tells how large the stored conversation is (see _context_usage).
+    usage: ContextUsage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +330,10 @@ class ConversationResult:
     turn_id: str | None = None
     memory_failed: bool = False
     compaction_failed: bool = False
+    # The conversation's size that Compaction judged by (the Turn's first
+    # model call's input and the answer's output), when the model reported
+    # usage; a host shows this, not one call's usage.
+    context_tokens: int | None = None
 
 
 class _Phase(StrEnum):
@@ -597,7 +604,7 @@ class ConversationOrchestrator:
                 if self._context_document is None
                 else await asyncio.to_thread(self._context_document, user_key)
             )
-            tools = self._tools(offered)
+            tools = self._tools()
             note = _waiting_note(offered)
             observations: tuple[ToolObservation, ...] = ()
             # The same calls as kept with the Turn (see _tool_result_text).
@@ -613,6 +620,9 @@ class ConversationOrchestrator:
             read_calls = 0
             answer_only = False
             closing_note: str | None = None
+            # The Turn's first call holds no result of this Turn yet: its input
+            # is the stored conversation plus this message (_context_usage).
+            first_usage: ContextUsage | None = None
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self._research_timeout_seconds
 
@@ -632,7 +642,8 @@ class ConversationOrchestrator:
                     batch,
                     session,
                     observations,
-                    tools=() if answer_only else tools,
+                    tools=tools,
+                    answer_only=answer_only,
                     note=note,
                     closing_note=closing_note,
                     host_document=document,
@@ -641,6 +652,10 @@ class ConversationOrchestrator:
                     return
                 reply = await self._generate_reply(assembled)
                 _validate_reply(reply, answer_only)
+                if round_index == 0:
+                    first_usage = (
+                        reply.usage if reply.answer is None else reply.answer.usage
+                    )
                 if reply.answer is not None:
                     answer = _with_sources(reply.answer, assembled)
                     break
@@ -708,6 +723,7 @@ class ConversationOrchestrator:
                             memory_failed=memory_failed,
                             compaction_failed=compaction_failed,
                             host_document=document,
+                            first_usage=first_usage,
                         ),
                     )
                     return
@@ -768,6 +784,7 @@ class ConversationOrchestrator:
                     choices=choices,
                     confirmation_expired=confirmation_expired,
                     tool_observations=kept_observations,
+                    first_usage=first_usage,
                 ),
             )
         except ConversationAbandoned:
@@ -828,16 +845,17 @@ class ConversationOrchestrator:
             clear_pending=delivery_succeeded,
         )
 
-    def _tools(self, offered: tuple[_PendingAction, ...]) -> tuple[ToolSpec, ...]:
-        tools: list[ToolSpec] = [
+    def _tools(self) -> tuple[ToolSpec, ...]:
+        # Always the same list: the tools come first in the prompt, so a
+        # changed list loses the whole prompt cache. confirm with nothing
+        # waiting is refused (_confirm_round).
+        return (
             *self._read_tools,
             *self._execution_tools,
             MEMORY_TOOL_SPEC,
             CHOICES_TOOL_SPEC,
-        ]
-        if offered:
-            tools.append(CONFIRM_TOOL_SPEC)
-        return tuple(tools)
+            CONFIRM_TOOL_SPEC,
+        )
 
     async def _run_round(
         self,
@@ -1055,6 +1073,7 @@ class ConversationOrchestrator:
         tool_observations: tuple[ToolObservation, ...] = (),
         *,
         tools: tuple[ToolSpec, ...] = (),
+        answer_only: bool = False,
         note: str | None = None,
         closing_note: str | None = None,
         host_document: str | None = None,
@@ -1082,6 +1101,7 @@ class ConversationOrchestrator:
             combined,
             tool_observations,
             tools=tools,
+            answer_only=answer_only,
             note=note,
             closing_note=closing_note,
             host_document=host_document,
@@ -1097,6 +1117,7 @@ class ConversationOrchestrator:
         tool_observations: tuple[ToolObservation, ...] = (),
         *,
         tools: tuple[ToolSpec, ...] = (),
+        answer_only: bool = False,
         note: str | None = None,
         closing_note: str | None = None,
         host_document: str | None = None,
@@ -1111,6 +1132,7 @@ class ConversationOrchestrator:
             token_budget=self._token_budget,
             tool_observations=tool_observations,
             tools=tools,
+            answer_only=answer_only,
             note=note,
             closing_note=closing_note,
             host_document=host_document,
@@ -1133,6 +1155,7 @@ class ConversationOrchestrator:
         memory_failed: bool,
         compaction_failed: bool,
         host_document: str | None,
+        first_usage: ContextUsage | None,
     ) -> tuple[ConversationResult, bool]:
         executed: list[str] = []
         for pending in confirmed:
@@ -1177,6 +1200,7 @@ class ConversationOrchestrator:
             memory_failed=memory_failed,
             compaction_failed=compaction_failed,
             tool_observations=(*kept_observations, *made),
+            first_usage=first_usage,
         )
 
     async def _answer_after_execution(
@@ -1197,6 +1221,8 @@ class ConversationOrchestrator:
                 batch,
                 session,
                 tool_observations,
+                tools=self._tools(),
+                answer_only=True,
                 host_document=host_document,
             )
             reply = await self._generate_reply(assembled)
@@ -1239,6 +1265,7 @@ class ConversationOrchestrator:
         confirmation_expired: bool = False,
         tool_observations: tuple[ToolObservation, ...] = (),
         choices: Choices | None = None,
+        first_usage: ContextUsage | None = None,
     ) -> tuple[ConversationResult, bool]:
         changes: list[str] = []
         notices: list[str] = []
@@ -1363,11 +1390,12 @@ class ConversationOrchestrator:
             # Compaction runs here, after the answer is out, so the user does
             # not wait for it. The model's reported usage decides, not an
             # estimate.
+            context_usage = _context_usage(first_usage, answer.usage)
             size: dict[str, Any] = {
                 "token_budget": self._token_budget,
                 "model_id": self._model_id,
                 "estimated_context_tokens": answer.estimated_total_tokens,
-                "usage": answer.usage,
+                "usage": context_usage,
             }
             try:
                 if self._compactor.should_compact(**size):
@@ -1391,6 +1419,9 @@ class ConversationOrchestrator:
             turn_id=batch[-1].value.turn_id,
             memory_failed=memory_failed,
             compaction_failed=compaction_failed,
+            context_tokens=None
+            if context_usage is None
+            else context_usage.total_tokens,
         ), True
 
     async def _finish_generation(
@@ -1490,13 +1521,33 @@ def _received_line(batch: tuple[_Submission, ...]) -> str:
 _MEMORY_ACTIONS = {"update": MemoryAction.UPDATE, "forget": MemoryAction.FORGET}
 
 
+def _context_usage(
+    first: ContextUsage | None, answer: ContextUsage | None
+) -> ContextUsage | None:
+    """The conversation's size for Compaction: the Turn's first call's input
+    (the stored conversation and this message, before any result of this Turn)
+    and the answer's output. The last call's own total also counts this Turn's
+    tool results, which the stored Turn keeps only as short copies, so it would
+    compact a conversation that is not large."""
+    if (
+        first is None
+        or answer is None
+        or first.input_tokens is None
+        or answer.output_tokens is None
+    ):
+        return None
+    return ContextUsage(answer.model_id, first.input_tokens + answer.output_tokens)
+
+
 def _waiting_note(offered: tuple[_PendingAction, ...]) -> str | None:
     if not offered:
         return None
     lines = [
-        ("Actions prepared in the previous answer are waiting for the user's "
-         "confirmation. Call confirm with the IDs the latest message clearly "
-         "agrees to; otherwise do not.")
+        (
+            "Actions prepared in the previous answer are waiting for the user's "
+            "confirmation. Call confirm with the IDs the latest message clearly "
+            "agrees to; otherwise do not."
+        )
     ]
     lines.extend(f"- {item.action_id}: {item.action.summary}" for item in offered)
     return "\n".join(lines)
