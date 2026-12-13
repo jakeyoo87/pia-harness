@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import unittest
 from datetime import UTC, datetime
@@ -151,6 +152,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         handler: Any,
         *,
         max_attempts: int | None = None,
+        model_id: str = "vendor/exact-model",
     ) -> OpenRouterModelAdapter:
         # Omitting the argument exercises the Adapter default, which is what the
         # smoke tool relies on to make exactly one call per scenario.
@@ -165,7 +167,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         chosen = {} if max_attempts is None else {"max_attempts": max_attempts}
         return OpenRouterModelAdapter(
             api_key=FAKE_KEY,
-            model_id="vendor/exact-model",
+            model_id=model_id,
             token_budget=ModelTokenBudget(1_000, 100),
             timeout_seconds=5,
             sync_client=sync_client,
@@ -312,7 +314,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             requests.append(json.loads(request.content))
             return chat_response(answer_content())
 
-        adapter = self.adapter(handler)
+        adapter = self.adapter(handler, model_id="openai/gpt-6-luna")
         for user_key in ("member-a", "member-a", "member-b"):
             context = AssembledPromptContext(answer_parts(), 10, 900, user_key)
             await adapter.generate_reply(context)
@@ -322,9 +324,124 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(keys[0], keys[2])
         self.assertEqual(32, len(keys[0]))
         self.assertNotIn("member-a", keys[0])
+        self.assertEqual(keys, [request["session_id"] for request in requests])
+        # OpenAI caches shared prefixes by itself: no marked points.
+        self.assertNotIn("cache_control", requests[0])
+        self.assertIsInstance(requests[0]["messages"][0]["content"], str)
 
         await adapter.generate_reply(AssembledPromptContext(answer_parts(), 10, 900))
         self.assertNotIn("prompt_cache_key", requests[-1])
+        self.assertNotIn("session_id", requests[-1])
+
+    async def test_anthropic_replies_mark_the_fixed_prefix_and_the_end(self) -> None:
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return chat_response(answer_content())
+
+        luna = self.adapter(handler, model_id="openai/gpt-6-luna")
+        haiku = self.adapter(handler, model_id="anthropic/claude-haiku-5.5")
+        for adapter in (luna, haiku):
+            context = AssembledPromptContext(answer_parts(), 10, 900, "member-a")
+            await adapter.generate_reply(context)
+        openai, anthropic = requests
+
+        self.assertEqual({"type": "ephemeral"}, anthropic["cache_control"])
+        self.assertEqual(
+            [
+                {
+                    "type": "text",
+                    "text": openai["messages"][0]["content"],
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            anthropic["messages"][0]["content"],
+        )
+        self.assertEqual("system", anthropic["messages"][0]["role"])
+        self.assertEqual(openai["messages"][1:], anthropic["messages"][1:])
+        self.assertEqual(openai["session_id"], anthropic["session_id"])
+        self.assertNotIn("prompt_cache_key", anthropic)
+        self.assertTrue(anthropic["provider"]["require_parameters"])
+
+    async def test_other_providers_send_only_a_session_id(self) -> None:
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return chat_response(answer_content())
+
+        adapter = self.adapter(handler)
+        await adapter.generate_reply(
+            AssembledPromptContext(answer_parts(), 10, 900, "member-a")
+        )
+
+        self.assertEqual(32, len(requests[0]["session_id"]))
+        self.assertNotIn("prompt_cache_key", requests[0])
+        self.assertNotIn("cache_control", requests[0])
+
+    async def test_every_request_kind_caches_under_its_kind_name(self) -> None:
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            requests.append(body)
+            name = body["response_format"]["json_schema"]["name"]
+            if name == "pia_rolling_summary":
+                return chat_response(json.dumps({"summary": "요약"}))
+            if name == "pia_memory_review":
+                return chat_response(
+                    json.dumps(
+                        {
+                            "action": "UNCHANGED",
+                            "memory_text": None,
+                            "change_summary": [],
+                        }
+                    )
+                )
+            return chat_response(json.dumps({"ok": True}))
+
+        adapter = self.adapter(handler, model_id="anthropic/claude-haiku-5.5")
+        messages = [
+            {"role": "system", "content": "read"},
+            {"role": "user", "content": "body"},
+        ]
+        await adapter.read_json(messages, "pia_page_notes", {"type": "object"})
+        adapter.summarize(
+            SummaryRequest("summarize", None, (completed_turn(),), 77, 10_000)
+        )
+        adapter.review_memory(
+            MemoryReviewRequest(
+                instruction="review",
+                current_memory_text="old",
+                turns=(completed_turn(),),
+                max_characters=4_000,
+                allow_clear=True,
+            )
+        )
+
+        names = ("pia_page_notes", "pia_rolling_summary", "pia_memory_review")
+        for request, name in zip(requests, names, strict=True):
+            self.assertEqual(
+                hashlib.sha256(name.encode()).hexdigest()[:32], request["session_id"]
+            )
+            self.assertEqual({"type": "ephemeral"}, request["cache_control"])
+            self.assertEqual(
+                {"type": "ephemeral"},
+                request["messages"][0]["content"][0]["cache_control"],
+            )
+        # The caller's messages are left as given.
+        self.assertEqual({"role": "system", "content": "read"}, messages[0])
+
+    def test_token_count_is_the_same_for_every_provider(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("no request")
+
+        counts = {
+            self.adapter(handler, model_id=model).count_input_tokens(answer_parts())
+            for model in ("openai/gpt-6-luna", "anthropic/claude-haiku-5.5")
+        }
+        self.assertEqual(1, len(counts))
 
     async def test_answer_is_plain_text_and_maps_usage(
         self,

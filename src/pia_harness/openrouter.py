@@ -209,7 +209,7 @@ class OpenRouterModelAdapter:
         if not isinstance(context, AssembledPromptContext):
             raise ValueError("context must be an AssembledPromptContext")  # noqa: TRY004 - ValueError is the contract
         payload = self._reply_payload(context.parts, context.tools)
-        _add_cache_key(payload, context.user_key)
+        apply_cache(payload, self.model_id, context.user_key)
         offered = {tool.name for tool in context.tools}
         return await self._retry_async(
             lambda: self._reply_once(context, payload, offered)
@@ -228,6 +228,7 @@ class OpenRouterModelAdapter:
             schema=schema,
             output_token_limit=self.token_budget.response_tokens,
         )
+        apply_cache(payload, self.model_id, schema_name)
 
         async def generate_once() -> dict[str, Any]:
             try:
@@ -285,6 +286,7 @@ class OpenRouterModelAdapter:
             schema=_memory_schema(request.max_characters),
             output_token_limit=None,
         )
+        apply_cache(payload, self.model_id, "pia_memory_review")
         return self._retry_sync(lambda: self._review_memory_once(request, payload))
 
     def _review_memory_once(
@@ -325,6 +327,7 @@ class OpenRouterModelAdapter:
             schema=_SUMMARY_SCHEMA,
             output_token_limit=request.max_output_tokens,
         )
+        apply_cache(payload, self.model_id, "pia_rolling_summary")
         return self._retry_sync(lambda: self._summarize_once(payload))
 
     def _summarize_once(self, payload: dict[str, Any]) -> SummaryOutput:
@@ -460,12 +463,50 @@ class OpenRouterModelAdapter:
         return _response_payload(response)
 
 
-def _add_cache_key(payload: dict[str, Any], user_key: str) -> None:
-    # Many users share the same system-prompt prefix; a per-user key keeps each
-    # user's requests on the same cache. Send a hash, not the user key itself.
-    if user_key:
-        digest = hashlib.sha256(user_key.encode("utf-8")).hexdigest()
-        payload["prompt_cache_key"] = digest[:32]
+def apply_cache(payload: dict[str, Any], model_id: str, key: str) -> None:
+    """Add the prompt cache of the model's provider to a request about to be sent.
+
+    The provider is the model name's prefix, so changing the model name changes
+    the cache with it. The key is hashed: the caller's key (a member key) never
+    reaches OpenRouter.
+    - openai: OpenAI caches any shared prefix by itself; prompt_cache_key keeps
+      requests with the same key on the same cache.
+    - anthropic: Anthropic caches only at marked points. One at the end of the
+      first system message (tools come before system, so the tool definitions
+      and the instructions) serves requests whose bodies differ; the top-level
+      one marks the end of the request, which the next call in the same Turn
+      extends after a tool call.
+    - others: session_id only, which keeps one key on one provider.
+    """
+    provider = model_id.split("/", 1)[0]
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32] if key else None
+    if digest is not None:
+        payload["session_id"] = digest
+    if provider == "openai":
+        if digest is not None:
+            payload["prompt_cache_key"] = digest
+    elif provider == "anthropic":
+        payload["cache_control"] = dict(_EPHEMERAL)
+        messages = payload["messages"]
+        first = messages[0]
+        if first["role"] == "system" and isinstance(first["content"], str):
+            # A new list and message: the caller's messages are left as given.
+            payload["messages"] = [
+                {
+                    **first,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": first["content"],
+                            "cache_control": dict(_EPHEMERAL),
+                        }
+                    ],
+                },
+                *messages[1:],
+            ]
+
+
+_EPHEMERAL = {"type": "ephemeral"}
 
 
 def _context_messages(

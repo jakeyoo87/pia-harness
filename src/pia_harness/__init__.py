@@ -36,6 +36,7 @@ from .news_search import NaverNewsSearch
 from .openrouter import (
     OpenRouterModelAdapter,
     OpenRouterModelError,
+    apply_cache,
 )
 from .orchestrator import (
     APPLIED_ACTION_FAILED_NOTICE,
@@ -149,6 +150,7 @@ __all__ = [
     "ToolSpec",
     "TurnConflictError",
     "TurnTooLargeError",
+    "apply_cache",
     "conservative_token_estimate",
     "new_turn_id",
 ]
