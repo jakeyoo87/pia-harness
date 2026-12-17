@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .budget import ModelTokenBudget
-from .persistence import ConversationStore, validate_loaded_context
-from .session import CompletedTurn, RollingSummary, as_utc
+from .persistence import ConversationStore
+from .session import CompletedTurn, RollingSummary
 
 SUMMARY_INSTRUCTION = """Create a concise rolling conversation summary.
 Preserve important entities, dates, numbers, decisions, corrections, user constraints, and unresolved
@@ -50,12 +50,6 @@ class CompactionPolicy:
     tail_chars: int = 20_000
     summary_chars: int = 10_000
 
-    def __post_init__(self) -> None:
-        for name in ("trigger_tokens", "tail_chars", "summary_chars"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise ValueError(f"{name} must be a positive integer")
-
     def should_compact(
         self,
         *,
@@ -64,14 +58,8 @@ class CompactionPolicy:
         estimated_context_tokens: int,
         usage: ContextUsage | None = None,
     ) -> bool:
-        if self.trigger_tokens >= token_budget.input_tokens:
-            raise ValueError("trigger_tokens must be below the input budget")
-        if estimated_context_tokens < 0:
-            raise ValueError("estimated_context_tokens cannot be negative")
         observed = estimated_context_tokens
         if usage is not None and usage.model_id == model_id:
-            if usage.total_tokens < 0:
-                raise ValueError("total_tokens cannot be negative")
             observed = usage.total_tokens
         return observed >= self.trigger_tokens
 
@@ -130,13 +118,6 @@ class TokenCompactor:
 
         context = self._store.load_context(
             user_key=user_key, session_id=session_id, now=now
-        )
-        checked_at = as_utc(now or datetime.now(UTC))
-        context = validate_loaded_context(
-            context,
-            user_key=user_key,
-            session_id=session_id,
-            now=checked_at,
         )
         covered, _tail = _split_turns(context.turns, self._policy.tail_chars)
         if not covered:

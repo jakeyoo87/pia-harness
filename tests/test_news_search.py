@@ -167,12 +167,5 @@ class NaverNewsSearchTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn("not run", result.observation_text)
 
-    def test_constructor_requires_credentials(self) -> None:
-        with self.assertRaises(ValueError):
-            NaverNewsSearch(client_id="", client_secret=FAKE_SECRET)
-        with self.assertRaises(ValueError):
-            NaverNewsSearch(client_id=FAKE_ID, client_secret=" ")
-
-
 if __name__ == "__main__":
     unittest.main()

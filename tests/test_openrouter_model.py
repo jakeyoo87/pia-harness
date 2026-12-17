@@ -1102,9 +1102,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sync_client.is_closed)
         self.assertFalse(async_client.is_closed)
 
-    async def test_owned_clients_close_and_constructor_rejects_invalid_values(
-        self,
-    ) -> None:
+    async def test_owned_clients_close(self) -> None:
         adapter = OpenRouterModelAdapter(
             api_key=FAKE_KEY,
             model_id="vendor/exact-model",
@@ -1116,26 +1114,6 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         await adapter.aclose()
         self.assertTrue(sync_client.is_closed)
         self.assertTrue(async_client.is_closed)
-
-        invalid = (
-            {"api_key": ""},
-            {"model_id": ""},
-            {"timeout_seconds": 0},
-            {"timeout_seconds": float("inf")},
-            {"max_attempts": 0},
-            {"max_attempts": 3},
-            {"max_attempts": True},
-            {"max_attempts": 1.5},
-        )
-        defaults = {
-            "api_key": FAKE_KEY,
-            "model_id": "vendor/exact-model",
-            "token_budget": ModelTokenBudget(1_000, 100),
-            "timeout_seconds": 5,
-        }
-        for override in invalid:
-            with self.subTest(override=override), self.assertRaises(ValueError):
-                OpenRouterModelAdapter(**(defaults | override))
 
 
 if __name__ == "__main__":

@@ -72,10 +72,6 @@ class ToolSpec(Protocol):
     def arguments_schema(self) -> Mapping[str, Any] | None: ...
 
 
-class PromptContextValidationError(RuntimeError):
-    pass
-
-
 class PromptContextAssembler:
     def __init__(
         self,
@@ -84,8 +80,6 @@ class PromptContextAssembler:
             [tuple[PromptContextPart, ...], tuple[ToolSpec, ...]], int
         ],
     ) -> None:
-        if not callable(count_input_tokens):
-            raise ValueError("count_input_tokens must be callable")  # noqa: TRY004 - ValueError is the contract
         self._count_input_tokens = count_input_tokens
 
     def assemble(
@@ -105,26 +99,7 @@ class PromptContextAssembler:
         host_document: str | None = None,
         answer_only: bool = False,
     ) -> AssembledPromptContext:
-        user_key = _required_text("user_key", user_key)
-        session_id = _required_text("session_id", session_id)
-        _required_text("system_prompt", system_prompt)
-        _required_text("current_user_message", current_user_message)
-        if not isinstance(token_budget, ModelTokenBudget):
-            raise PromptContextValidationError(
-                "token_budget must be a ModelTokenBudget"
-            )
         input_budget = token_budget.input_tokens
-        if not isinstance(conversation, ConversationContext):
-            raise PromptContextValidationError(
-                "conversation must be a ConversationContext"
-            )
-
-        _validate_identities_and_boundaries(
-            user_key=user_key,
-            session_id=session_id,
-            memory=memory,
-            conversation=conversation,
-        )
         parts = _parts(
             system_prompt=system_prompt,
             host_document=host_document,
@@ -136,14 +111,6 @@ class PromptContextAssembler:
             closing_note=closing_note,
         )
         estimated_input_tokens = self._count_input_tokens(parts, tools)
-        if (
-            isinstance(estimated_input_tokens, bool)
-            or not isinstance(estimated_input_tokens, int)
-            or estimated_input_tokens < 0
-        ):
-            raise PromptContextValidationError(
-                "count_input_tokens must return a non-negative integer"
-            )
         return AssembledPromptContext(
             parts, estimated_input_tokens, input_budget, user_key, tools, answer_only
         )
@@ -236,15 +203,6 @@ def _tool_parts(
     parts: list[PromptContextPart] = []
     rounds: dict[int, list[ToolObservation]] = {}
     for observation in tool_observations:
-        if not isinstance(observation, ToolObservation):
-            raise PromptContextValidationError("tool observation is invalid")
-        if (
-            not observation.name
-            or not observation.arguments_json
-            or not observation.result_text
-            or not observation.call_id
-        ):
-            raise PromptContextValidationError("tool observation is incomplete")
         rounds.setdefault(observation.round, []).append(observation)
     for _round, observations in sorted(rounds.items()):
         parts.extend(
@@ -273,42 +231,6 @@ def _tool_parts(
 def _note(text: str) -> PromptContextPart:
     return PromptContextPart(
         PromptContextKind.HARNESS_NOTE,
-        _required_text("note", text),
+        text,
         PromptTrust.TRUSTED_INSTRUCTION,
     )
-
-
-def _validate_identities_and_boundaries(
-    *,
-    user_key: str,
-    session_id: str,
-    memory: MemoryDocument | None,
-    conversation: ConversationContext,
-) -> None:
-    if memory is not None:
-        if not isinstance(memory, MemoryDocument):
-            raise PromptContextValidationError("memory must be a MemoryDocument")
-        if memory.user_key != user_key:
-            raise PromptContextValidationError("memory user does not match")
-
-    summary = conversation.summary
-    if summary is not None and (
-        summary.user_key != user_key or summary.session_id != session_id
-    ):
-        raise PromptContextValidationError("summary identity does not match")
-
-    previous_turn_id: str | None = None
-    for turn in conversation.turns:
-        if turn.user_key != user_key or turn.session_id != session_id:
-            raise PromptContextValidationError("turn identity does not match")
-        if previous_turn_id is not None and turn.turn_id <= previous_turn_id:
-            raise PromptContextValidationError("turn IDs must be strictly increasing")
-        if summary is not None and turn.turn_id <= summary.through_turn_id:
-            raise PromptContextValidationError("turn overlaps the summary boundary")
-        previous_turn_id = turn.turn_id
-
-
-def _required_text(name: str, value: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise PromptContextValidationError(f"{name} is required")
-    return value

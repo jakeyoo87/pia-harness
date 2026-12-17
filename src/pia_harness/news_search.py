@@ -56,10 +56,6 @@ class NaverNewsSearch:
         timeout_seconds: float = 10.0,
         async_client: httpx.AsyncClient | None = None,
     ) -> None:
-        if not isinstance(client_id, str) or not client_id.strip():
-            raise ValueError("NAVER client ID is required")
-        if not isinstance(client_secret, str) or not client_secret.strip():
-            raise ValueError("NAVER client secret is required")
         self._headers = {
             "X-NCP-APIGW-API-KEY-ID": client_id.strip(),
             "X-NCP-APIGW-API-KEY": client_secret.strip(),

@@ -6,10 +6,8 @@ from datetime import UTC, datetime, timedelta
 from pia_harness import (
     CompactionPolicy,
     ContextUsage,
-    ConversationContext,
     ModelTokenBudget,
     RollingSummary,
-    StoreContractError,
     SummaryOutput,
     SummaryValidationError,
     TokenCompactor,
@@ -86,22 +84,6 @@ class TokenCompactionTest(unittest.TestCase):
         self.assertTrue(compacts(ContextUsage("luna", 128_000)))
         self.assertFalse(compacts(ContextUsage("luna", 127_999)))
         self.assertFalse(compacts(ContextUsage("another-model", 999_999)))
-
-    def test_policy_sizes_are_checked(self) -> None:
-        for values in (
-            {"trigger_tokens": 0},
-            {"tail_chars": True},
-            {"summary_chars": -1},
-        ):
-            with self.assertRaises(ValueError):
-                CompactionPolicy(**values)
-        # A trigger the model's input budget never reaches is a setup error.
-        with self.assertRaisesRegex(ValueError, "below the input budget"):
-            CompactionPolicy().should_compact(
-                token_budget=ModelTokenBudget(100_000),
-                model_id="luna",
-                estimated_context_tokens=1,
-            )
 
     def test_reported_summary_over_the_output_limit_is_rejected(self) -> None:
         user_key = "compact-output-limit"
@@ -299,54 +281,6 @@ class TokenCompactionTest(unittest.TestCase):
             stale,
             self.store.get_summary(user_key=user_key, session_id=session.session_id),
         )
-
-    def test_misordered_store_turns_fail_before_summary_or_delete(self) -> None:
-        class MisorderedStore(InMemoryConversationStore):
-            def __init__(self):
-                super().__init__()
-                self.delete_calls = 0
-
-            def load_context(self, **values):
-                context = super().load_context(**values)
-                return ConversationContext(
-                    context.summary, tuple(reversed(context.turns))
-                )
-
-            def delete_turns_through(self, **values):
-                self.delete_calls += 1
-                return super().delete_turns_through(**values)
-
-        store = MisorderedStore()
-        session = store.get_or_create_active_session("misordered", now=self.now)
-        for offset in range(3):
-            created_at = self.now + timedelta(seconds=offset)
-            store.append_completed_turn(
-                user_key="misordered",
-                session_id=session.session_id,
-                turn_id=new_turn_id(created_at),
-                user_message="question",
-                assistant_message="answer",
-                created_at=created_at,
-            )
-        summaries = []
-        compactor = TokenCompactor(
-            store,
-            lambda request: summaries.append(request),
-            estimate_tokens=len,
-            policy=self.policy,
-        )
-        with self.assertRaises(StoreContractError):
-            compactor.compact(
-                user_key="misordered",
-                session_id=session.session_id,
-                token_budget=self.token_budget,
-                model_id="model",
-                estimated_context_tokens=90,
-                now=self.now + timedelta(minutes=1),
-            )
-        self.assertEqual([], summaries)
-        self.assertEqual(0, store.delete_calls)
-
 
 if __name__ == "__main__":
     unittest.main()

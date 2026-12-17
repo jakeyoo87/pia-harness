@@ -5,19 +5,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from .persistence import (
-    ConversationStore,
-    validate_loaded_context,
-    validate_loaded_memory,
-    validate_loaded_turns,
-)
+from .persistence import ConversationStore
 from .session import (
     MEMORY_MAX_CHARS,
     CompletedTurn,
     MemoryDocument,
     as_utc,
-    is_valid_turn_id,
-    turn_id_matches_created_at,
 )
 
 MEMORY_REVIEW_INSTRUCTION = """Rewrite one concise long-term Memory document for this user.
@@ -97,8 +90,6 @@ class MemoryReviewer:
         *,
         instruction: str,
     ) -> None:
-        if not isinstance(instruction, str) or not instruction.strip():
-            raise ValueError("Memory instruction is required")
         self._store = store
         self._review = review
         self._instruction = instruction
@@ -113,11 +104,6 @@ class MemoryReviewer:
         now: datetime | None = None,
     ) -> MemoryReviewResult | None:
         now = as_utc(now or datetime.now(UTC))
-        _validate_current_input(
-            current_input,
-            user_key=user_key,
-            session_id=session_id,
-        )
         memory, persisted = self._load(user_key, session_id, now)
         boundary = None if memory is None else memory.last_reviewed_turn_id
         if boundary is not None:
@@ -155,9 +141,7 @@ class MemoryReviewer:
     def _load(
         self, user_key: str, session_id: str, now: datetime
     ) -> tuple[MemoryDocument | None, tuple[CompletedTurn, ...]]:
-        memory = validate_loaded_memory(
-            self._store.get_memory(user_key), user_key=user_key
-        )
+        memory = self._store.get_memory(user_key)
         boundary = None if memory is None else memory.last_reviewed_turn_id
         turns = self._load_turns(user_key, session_id, boundary=boundary, now=now)
         return memory, turns
@@ -170,18 +154,13 @@ class MemoryReviewer:
         boundary: str | None,
         now: datetime,
     ) -> tuple[CompletedTurn, ...]:
-        turns = self._store.load_unreviewed_turns(
-            user_key=user_key,
-            session_id=session_id,
-            after_turn_id=boundary,
-            now=now,
-        )
-        return validate_loaded_turns(
-            turns,
-            user_key=user_key,
-            session_id=session_id,
-            after_turn_id=boundary,
-            now=now,
+        return tuple(
+            self._store.load_unreviewed_turns(
+                user_key=user_key,
+                session_id=session_id,
+                after_turn_id=boundary,
+                now=now,
+            )
         )
 
     def _apply(
@@ -197,11 +176,8 @@ class MemoryReviewer:
         current_input: CurrentMemoryInput | None,
         expected_persisted_turn_ids: tuple[str, ...] | None,
     ) -> MemoryReviewResult:
-        summary = validate_loaded_context(
-            self._store.load_context(user_key=user_key, session_id=session_id, now=now),
-            user_key=user_key,
-            session_id=session_id,
-            now=now,
+        summary = self._store.load_context(
+            user_key=user_key, session_id=session_id, now=now
         ).summary
         request = MemoryReviewRequest(
             instruction=self._instruction,
@@ -296,35 +272,6 @@ def _validated_output(
     if output.memory_text not in (None, ""):
         raise MemoryReviewValidationError("CLEAR cannot contain replacement memory")
     return action, "", summary
-
-
-def _validate_current_input(
-    current_input: CurrentMemoryInput,
-    *,
-    user_key: str,
-    session_id: str,
-) -> None:
-    if not isinstance(current_input, CurrentMemoryInput):
-        raise MemoryReviewValidationError("current_input must be a CurrentMemoryInput")
-    if current_input.user_key != user_key or current_input.session_id != session_id:
-        raise MemoryReviewValidationError("current input identity does not match")
-    if not is_valid_turn_id(current_input.turn_id):
-        raise MemoryReviewValidationError("current input turn ID is invalid")
-    if (
-        not isinstance(current_input.user_message, str)
-        or not current_input.user_message
-    ):
-        raise MemoryReviewValidationError("current input user message is required")
-    try:
-        created_at = as_utc(current_input.created_at)
-    except (TypeError, ValueError) as error:
-        raise MemoryReviewValidationError(
-            "current input created_at must be timezone-aware"
-        ) from error
-    if not turn_id_matches_created_at(current_input.turn_id, created_at):
-        raise MemoryReviewValidationError(
-            "current input turn ID timestamp does not match created_at"
-        )
 
 
 def _validate_persisted_current(

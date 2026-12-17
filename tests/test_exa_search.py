@@ -156,11 +156,6 @@ class ExaWebSearchTest(unittest.IsolatedAsyncioTestCase):
         result = await execute(handler, "  ")
         self.assertIn("query was invalid", result.observation_text)
 
-    def test_a_key_is_required(self) -> None:
-        for key in (None, "", "  "):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "api_key"):
-                ExaWebSearch(api_key=key)
-
     async def test_tool_definition_is_still_query_only(self) -> None:
         tool = ExaWebSearch(api_key="synthetic-key")
         try:

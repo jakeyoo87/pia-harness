@@ -12,7 +12,6 @@ from pia_harness import (
     ModelTokenBudget,
     PromptContextAssembler,
     PromptContextKind,
-    PromptContextValidationError,
     PromptTrust,
     RollingSummary,
     ToolObservation,
@@ -236,100 +235,6 @@ class PromptContextAssemblerTest(unittest.TestCase):
             tuple(part.kind for part in result.parts),
         )
 
-    def test_identity_mismatches_are_rejected_before_counting(self) -> None:
-        calls = []
-
-        def count(parts):
-            calls.append(parts)
-            return 1
-
-        wrong_memory = MemoryDocument(
-            "another-user",
-            self.memory.memory_text,
-            self.memory.last_reviewed_turn_id,
-            self.now,
-        )
-        wrong_summary_user = RollingSummary(
-            "another-user",
-            self.session_id,
-            "summary",
-            self.summary.through_turn_id,
-            1,
-            "model",
-            self.now,
-        )
-        wrong_summary_session = RollingSummary(
-            self.user_key,
-            "another-session",
-            "summary",
-            self.summary.through_turn_id,
-            1,
-            "model",
-            self.now,
-        )
-        wrong_turn_user = CompletedTurn(
-            "another-user",
-            self.session_id,
-            self.first.turn_id,
-            "question",
-            "answer",
-            self.first.created_at,
-            self.first.expires_at,
-        )
-        wrong_turn_session = CompletedTurn(
-            self.user_key,
-            "another-session",
-            self.first.turn_id,
-            "question",
-            "answer",
-            self.first.created_at,
-            self.first.expires_at,
-        )
-        cases = (
-            {"memory": wrong_memory},
-            {"conversation": ConversationContext(wrong_summary_user, (self.first,))},
-            {"conversation": ConversationContext(wrong_summary_session, (self.first,))},
-            {"conversation": ConversationContext(None, (wrong_turn_user,))},
-            {"conversation": ConversationContext(None, (wrong_turn_session,))},
-        )
-        for overrides in cases:
-            with (
-                self.subTest(overrides=overrides),
-                self.assertRaises(PromptContextValidationError),
-            ):
-                self.assemble(count, **overrides)
-        self.assertEqual([], calls)
-
-    def test_turn_order_and_summary_overlap_are_rejected(self) -> None:
-        with self.assertRaisesRegex(
-            PromptContextValidationError, "strictly increasing"
-        ):
-            self.assemble(
-                lambda parts: 1,
-                conversation=ConversationContext(
-                    summary=None,
-                    turns=(self.second, self.first),
-                ),
-            )
-
-        overlapping_summary = RollingSummary(
-            self.user_key,
-            self.session_id,
-            "summary",
-            self.second.turn_id,
-            1,
-            "model",
-            self.now,
-        )
-        with self.assertRaisesRegex(PromptContextValidationError, "overlaps"):
-            self.assemble(
-                lambda parts: 1,
-                conversation=ConversationContext(
-                    summary=overlapping_summary,
-                    turns=(self.first, self.second),
-                ),
-            )
-
     def test_the_estimate_is_reported_and_not_checked_against_the_budget(
         self,
     ) -> None:
@@ -341,35 +246,6 @@ class PromptContextAssemblerTest(unittest.TestCase):
         )
         self.assertEqual(91, over.estimated_input_tokens)
         self.assertEqual(90, over.input_budget)
-
-    def test_limits_required_text_and_counter_results_are_validated(self) -> None:
-        invalid_calls = (
-            {"system_prompt": ""},
-            {"current_user_message": "  "},
-            {"token_budget": None},
-        )
-        for overrides in invalid_calls:
-            with (
-                self.subTest(overrides=overrides),
-                self.assertRaises(PromptContextValidationError),
-            ):
-                self.assemble(lambda parts: 1, **overrides)
-
-        for result in (-1, 1.5, True):
-            with (
-                self.subTest(counter_result=result),
-                self.assertRaisesRegex(
-                    PromptContextValidationError, "non-negative integer"
-                ),
-            ):
-                self.assemble(lambda parts, value=result: value)
-
-        with self.assertRaisesRegex(ValueError, "must be callable"):
-            PromptContextAssembler(None)
-
-        for values in ((0, 1), (100, 0), (100, 100), (True, 1), (100, True)):
-            with self.subTest(token_budget=values), self.assertRaises(ValueError):
-                ModelTokenBudget(*values)
 
     def test_counter_failure_propagates_and_budget_default_is_shared(self) -> None:
         def fail(parts):

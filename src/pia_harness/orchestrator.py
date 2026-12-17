@@ -4,7 +4,6 @@ import asyncio
 import itertools
 import json
 import logging
-import math
 import re
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
@@ -22,7 +21,6 @@ from .context import (
     ToolSpec,
 )
 from .memory import (
-    MAX_CHANGE_SUMMARY_CHARS,
     MAX_CHANGE_SUMMARY_ITEMS,
     CurrentMemoryInput,
     MemoryReviewer,
@@ -33,7 +31,6 @@ from .persistence import (
     ConversationAbandoned,
     ConversationStore,
     TurnTooLargeError,
-    validate_active_session,
 )
 from .session import ActiveSession, as_utc, new_turn_id
 
@@ -426,14 +423,6 @@ class ConversationOrchestrator:
         # and placed after the system prompt as data.
         context_document: Callable[[str], str | None] | None = None,
     ) -> None:
-        if not callable(generate_reply):
-            raise ValueError("generate_reply must be callable")  # noqa: TRY004 - ValueError is the contract
-        if not callable(deliver):
-            raise ValueError("deliver must be callable")  # noqa: TRY004 - ValueError is the contract
-        if progress is not None and not callable(progress):
-            raise ValueError("progress must be callable")
-        if context_document is not None and not callable(context_document):
-            raise ValueError("context_document must be callable")
         # The built-in confirm and memory tools keep their names.
         names = [tool.name for tool in read_tools] + [
             tool.name for tool in execution_tools
@@ -443,39 +432,6 @@ class ConversationOrchestrator:
             for name in names
         ) or len(set(names)) != len(names):
             raise ValueError("tool names are invalid")
-        if any(
-            tool.url_argument is not None
-            and tool.url_argument
-            not in (tool.arguments_schema or {}).get("properties", {})
-            for tool in read_tools
-        ):
-            raise ValueError("url_argument must name an argument of the tool")
-        if (
-            isinstance(confirmation_ttl_seconds, bool)
-            or not isinstance(confirmation_ttl_seconds, (int, float))
-            or not math.isfinite(confirmation_ttl_seconds)
-            or confirmation_ttl_seconds <= 0
-        ):
-            raise ValueError("confirmation TTL must be positive and finite")
-        if (
-            isinstance(research_timeout_seconds, bool)
-            or not isinstance(research_timeout_seconds, (int, float))
-            or not math.isfinite(research_timeout_seconds)
-            or research_timeout_seconds <= 0
-        ):
-            raise ValueError("research timeout must be positive and finite")
-        if not isinstance(system_prompt, str) or not system_prompt.strip():
-            raise ValueError("system_prompt is required")
-        if not isinstance(model_id, str) or not model_id:
-            raise ValueError("model_id is required")
-        if not isinstance(token_budget, ModelTokenBudget):
-            raise ValueError("token_budget must be a ModelTokenBudget")  # noqa: TRY004 - ValueError is the contract
-        if (
-            not isinstance(explicit_memory_failure_notice, str)
-            or not explicit_memory_failure_notice.strip()
-            or len(explicit_memory_failure_notice.strip()) > MAX_CHANGE_SUMMARY_CHARS
-        ):
-            raise ValueError("explicit_memory_failure_notice is invalid")
         self._store = store
         self._assembler = assembler
         self._memory_reviewer = memory_reviewer
@@ -591,13 +547,10 @@ class ConversationOrchestrator:
         applied: list[tuple[int, _PendingAction]] = []
         try:
             async with state.commit_lock:
-                session = validate_active_session(
-                    await _durable_call(
-                        self._store.get_or_create_active_session,
-                        user_key,
-                        now=batch[-1].value.accepted_at,
-                    ),
-                    user_key=user_key,
+                session = await _durable_call(
+                    self._store.get_or_create_active_session,
+                    user_key,
+                    now=batch[-1].value.accepted_at,
                 )
             document = (
                 None
@@ -986,7 +939,6 @@ class ConversationOrchestrator:
             # Waiting for a slot counts against the same deadline.
             try:
                 result = await _before_deadline(deadline, execute(tool, call))
-                _validate_read_tool_result(result)
             except TimeoutError:
                 return None
             except ConversationAbandoned:
@@ -1019,7 +971,6 @@ class ConversationOrchestrator:
                 preparation = await _before_deadline(
                     deadline, execution.prepare(user_key, call)
                 )
-                _validate_preparation(preparation)
             except TimeoutError:
                 outcome.results[index] = "Not prepared: the time ran out."
                 outcome.limit_hit = True
@@ -1160,8 +1111,6 @@ class ConversationOrchestrator:
         executed: list[str] = []
         for pending in confirmed:
             text = await pending.tool.execute(user_key, pending.action)
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("execution result text is required")
             executed.append(text)
         executed_text = "\n".join(executed)
         # The first confirm call carries the outcome; the response's other
@@ -1280,8 +1229,6 @@ class ConversationOrchestrator:
             for position, pending in applied:
                 try:
                     text = await pending.tool.execute(user_key, pending.action)
-                    if not isinstance(text, str) or not text.strip():
-                        raise ValueError("execution result text is required")
                 except ConversationAbandoned:
                     raise
                 # Any failure is reported to the user instead of failing the Turn.
@@ -1676,38 +1623,12 @@ def _validate_reply(reply: ModelReply, answer_only: bool) -> None:
         raise ValueError("tool calls need distinct IDs")
 
 
-def _validate_preparation(result: PreparationResult) -> None:
-    if not isinstance(result, PreparationResult) or not result.observation_text.strip():
-        raise ValueError("execution tool preparation is invalid")
-    action = result.action
-    if action is not None and (
-        not isinstance(action, PreparedAction)
-        or not action.summary.strip()
-        or not isinstance(action.needs_confirmation, bool)
-        or (action.needs_confirmation and not action.confirmation.strip())
-        or not action.arguments_json.strip()
-    ):
-        raise ValueError("prepared action is invalid")
-
-
 def _log_tool_failure(name: str, error: Exception) -> None:
     # The tool name and the error class only: a message can carry a URL, a search
     # or account details.
     logger.warning(
         "harness.tool_failed tool=%s error_type=%s", name, type(error).__name__
     )
-
-
-def _validate_read_tool_result(result: ReadToolResult) -> None:
-    # Links become readable URLs, so only http(s) links are accepted.
-    if (
-        not result.observation_text.strip()
-        or (result.kept_text is not None and not result.kept_text.strip())
-        or any(
-            not link.url.startswith(("http://", "https://")) for link in result.links
-        )
-    ):
-        raise ValueError("read tool result is invalid")
 
 
 def _conversation_urls(context: AssembledPromptContext) -> set[str]:

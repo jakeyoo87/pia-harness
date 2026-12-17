@@ -370,19 +370,6 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         ids = [line[2:].split(":", 1)[0] for line in note.splitlines()[1:]]
         return [("confirm", {"action_ids": ids})]
 
-    async def test_explicit_memory_failure_notice_is_required_and_validated(
-        self,
-    ) -> None:
-        async def generate(context):
-            return GeneratedAnswer("answer", "model", 10)
-
-        with self.assertRaises(ValueError):
-            self.orchestrator(generate, failure_notice=None)
-        with self.assertRaises(ValueError):
-            self.orchestrator(generate, failure_notice="   ")
-        with self.assertRaises(ValueError):
-            self.orchestrator(generate, progress="not callable")
-
     async def test_new_message_interrupts_and_only_combined_answer_commits(
         self,
     ) -> None:
@@ -1284,54 +1271,38 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         async def broken(user_key, call, inputs):
             raise AttributeError("bug at https://example.com/?q=secret")
 
-        async def invalid(user_key, call, inputs):
-            return ReadToolResult(" ")
+        contexts = []
+        with self.assertLogs("pia_harness", "WARNING") as logs:
+            result = await self.orchestrator(
+                self.script([("search", {"query": "q"})], "answer", contexts=contexts),
+                read_tools=(self.search(execute=broken),),
+            ).submit(user_key="user", message="뉴스", accepted_at=self.now)
 
-        for execute, error in ((broken, "AttributeError"), (invalid, "ValueError")):
-            self.delivered.clear()
-            contexts = []
-            with self.assertLogs("pia_harness", "WARNING") as logs:
-                result = await self.orchestrator(
-                    self.script(
-                        [("search", {"query": "q"})], "answer", contexts=contexts
-                    ),
-                    read_tools=(self.search(execute=execute),),
-                ).submit(user_key="user", message="뉴스", accepted_at=self.now)
-
-            self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
-            self.assertEqual([READ_TOOL_ERROR_RESULT], _results(contexts[-1]))
-            self.assertEqual("answer", self.delivered[-1][1])
-            # The tool name and the error class only, never the message.
-            self.assertEqual(
-                [
-                    (
-                        "WARNING:pia_harness:harness.tool_failed tool=search "
-                        f"error_type={error}"
-                    )
-                ],
-                logs.output,
-            )
+        self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
+        self.assertEqual([READ_TOOL_ERROR_RESULT], _results(contexts[-1]))
+        self.assertEqual("answer", self.delivered[-1][1])
+        # The tool name and the error class only, never the message.
+        self.assertEqual(
+            ["WARNING:pia_harness:harness.tool_failed tool=search error_type=AttributeError"],
+            logs.output,
+        )
 
     async def test_a_broken_preparation_is_its_result(self) -> None:
         async def broken(user_key, call):
             raise KeyError("account")
 
-        async def invalid(user_key, call):
-            return PreparationResult("")
+        contexts = []
+        tool = ExecutionToolDefinition(
+            "order", "Prepare an order", {"type": "object"}, broken, self.never_run
+        )
+        with self.assertLogs("pia_harness", "WARNING"):
+            result = await self.orchestrator(
+                self.script([("order", {})], "answer", contexts=contexts),
+                execution_tools=(tool,),
+            ).submit(user_key="user", message="사줘", accepted_at=self.now)
 
-        for prepare in (broken, invalid):
-            contexts = []
-            tool = ExecutionToolDefinition(
-                "order", "Prepare an order", {"type": "object"}, prepare, self.never_run
-            )
-            with self.assertLogs("pia_harness", "WARNING"):
-                result = await self.orchestrator(
-                    self.script([("order", {})], "answer", contexts=contexts),
-                    execution_tools=(tool,),
-                ).submit(user_key="user", message="사줘", accepted_at=self.now)
-
-            self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
-            self.assertEqual([PREPARE_ERROR_RESULT], _results(contexts[-1]))
+        self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
+        self.assertEqual([PREPARE_ERROR_RESULT], _results(contexts[-1]))
 
     async def test_a_round_that_fails_keeps_the_request_for_the_next_message(
         self,
@@ -1523,7 +1494,8 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
 
     # --- Tool definitions -------------------------------------------------------
 
-    async def test_tool_names_and_url_argument_are_checked(self) -> None:
+    async def test_reserved_or_bad_tool_names_are_refused(self) -> None:
+        # A tool named like a built-in would run without the confirmation question.
         async def generate(context):
             return GeneratedAnswer("answer", "model", 10)
 
@@ -1534,15 +1506,6 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
             )
             with self.assertRaises(ValueError):
                 self.orchestrator(generate, execution_tools=(reserved,))
-        wrong_argument = ReadToolDefinition(
-            "reader",
-            "x",
-            self.never_run,
-            arguments_schema=EXTRACT_SCHEMA,
-            url_argument="links",
-        )
-        with self.assertRaises(ValueError):
-            self.orchestrator(generate, read_tools=(wrong_argument,))
 
     # --- Execution and confirmation --------------------------------------------
 

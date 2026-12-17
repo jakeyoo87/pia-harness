@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import math
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, TypeVar
@@ -21,7 +20,6 @@ from .context import (
     AssembledPromptContext,
     PromptContextKind,
     PromptContextPart,
-    PromptTrust,
     ToolSpec,
 )
 from .memory import (
@@ -152,30 +150,6 @@ class OpenRouterModelAdapter:
         sync_client: httpx.Client | None = None,
         async_client: httpx.AsyncClient | None = None,
     ) -> None:
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ValueError("api_key is required")
-        if not isinstance(model_id, str) or not model_id.strip():
-            raise ValueError("model_id is required")
-        if not isinstance(token_budget, ModelTokenBudget):
-            raise ValueError("token_budget must be a ModelTokenBudget")  # noqa: TRY004 - ValueError is the contract
-        if (
-            isinstance(timeout_seconds, bool)
-            or not isinstance(timeout_seconds, (int, float))
-            or not math.isfinite(timeout_seconds)
-            or timeout_seconds <= 0
-        ):
-            raise ValueError("timeout_seconds must be positive and finite")
-        if (
-            isinstance(max_attempts, bool)
-            or not isinstance(max_attempts, int)
-            or max_attempts not in (1, 2)
-        ):
-            raise ValueError("max_attempts must be 1 or 2")
-        if sync_client is not None and not isinstance(sync_client, httpx.Client):
-            raise ValueError("sync_client must be an httpx.Client")
-        if async_client is not None and not isinstance(async_client, httpx.AsyncClient):
-            raise ValueError("async_client must be an httpx.AsyncClient")
-
         self.model_id = model_id.strip()
         self.token_budget = token_budget
         self.max_attempts = max_attempts
@@ -206,8 +180,6 @@ class OpenRouterModelAdapter:
         The context's tools are offered with automatic choice; with none the
         model can only answer.
         """
-        if not isinstance(context, AssembledPromptContext):
-            raise ValueError("context must be an AssembledPromptContext")  # noqa: TRY004 - ValueError is the contract
         payload = self._reply_payload(context.parts, context.tools)
         if context.answer_only and context.tools:
             # The same tools as the other calls, so the cached beginning stays.
@@ -291,8 +263,6 @@ class OpenRouterModelAdapter:
         )
 
     def review_memory(self, request: MemoryReviewRequest) -> MemoryReviewOutput:
-        if not isinstance(request, MemoryReviewRequest):
-            raise ValueError("request must be a MemoryReviewRequest")  # noqa: TRY004 - ValueError is the contract
         payload = self._base_payload(
             messages=_memory_messages(request),
             schema_name="pia_memory_review",
@@ -332,8 +302,6 @@ class OpenRouterModelAdapter:
         return MemoryReviewOutput(action, memory_text, tuple(changes))
 
     def summarize(self, request: SummaryRequest) -> SummaryOutput:
-        if not isinstance(request, SummaryRequest):
-            raise ValueError("request must be a SummaryRequest")  # noqa: TRY004 - ValueError is the contract
         payload = self._base_payload(
             messages=_summary_messages(request),
             schema_name="pia_rolling_summary",
@@ -542,19 +510,9 @@ _EPHEMERAL = {"type": "ephemeral"}
 def _context_messages(
     parts: tuple[PromptContextPart, ...], instruction: str
 ) -> list[dict[str, Any]]:
-    if not isinstance(parts, tuple) or not parts:
-        raise ValueError("parts must be a non-empty tuple")
     messages: list[dict[str, Any]] = []
-    for index, part in enumerate(parts):
-        if not isinstance(part, PromptContextPart):
-            raise ValueError("part has the wrong type")  # noqa: TRY004 - ValueError is the contract
+    for part in parts:
         if part.kind is PromptContextKind.SYSTEM:
-            if (
-                index != 0
-                or part.trust is not PromptTrust.TRUSTED_INSTRUCTION
-                or messages
-            ):
-                raise ValueError("system context is invalid")
             messages.append(
                 {
                     "role": "system",
@@ -563,12 +521,8 @@ def _context_messages(
             )
             continue
         if part.kind is PromptContextKind.HARNESS_NOTE:
-            if part.trust is not PromptTrust.TRUSTED_INSTRUCTION:
-                raise ValueError("harness note must be trusted")
             messages.append({"role": "system", "content": part.content})
             continue
-        if part.trust is not PromptTrust.UNTRUSTED_DATA:
-            raise ValueError("non-system context must be untrusted")
         if part.kind is PromptContextKind.HOST_DOCUMENT:
             messages.append(
                 {
@@ -624,10 +578,6 @@ def _context_messages(
                     ),
                 }
             )
-        else:
-            raise ValueError("context kind is unsupported")
-    if not messages or messages[0]["role"] != "system":
-        raise ValueError("system context is required")
     return messages
 
 
@@ -702,13 +652,6 @@ def _turn_data(turn: CompletedTurn) -> dict[str, str]:
 
 
 def _memory_schema(max_characters: int) -> dict[str, Any]:
-    if (
-        isinstance(max_characters, bool)
-        or not isinstance(max_characters, int)
-        or max_characters <= 0
-        or max_characters > MEMORY_MAX_CHARS
-    ):
-        raise ValueError("max_characters is invalid")
     schema = json.loads(json.dumps(_MEMORY_SCHEMA))
     schema["properties"]["memory_text"]["maxLength"] = max_characters
     return schema

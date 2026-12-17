@@ -51,10 +51,7 @@ class ExaWebSearch:
         timeout_seconds: float = 20.0,
         async_client: httpx.AsyncClient | None = None,
     ) -> None:
-        # PIA provides its existing Exa key; never put it in a query or URL.
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ValueError("api_key is required")
-        # The key goes in a header, never in the URL.
+        # The key goes in a header, never in a query or URL.
         self._headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",

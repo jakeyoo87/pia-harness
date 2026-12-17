@@ -14,7 +14,6 @@ from pia_harness import (
     MemoryReviewStatus,
     MemoryReviewValidationError,
     RollingSummary,
-    StoreContractError,
     new_turn_id,
 )
 from pia_harness import (
@@ -130,13 +129,6 @@ class MemoryReviewerTest(unittest.TestCase):
         self.assertEqual((turn,), requests[0].turns)
         self.assertEqual(MEMORY_REVIEW_INSTRUCTION, requests[0].instruction)
         self.assertEqual(MEMORY_MAX_CHARS, requests[0].max_characters)
-
-    def test_host_instruction_is_required(self) -> None:
-        with self.assertRaises(TypeError):
-            _MemoryReviewer(
-                self.store,
-                lambda request: MemoryReviewOutput(MemoryReviewAction.UNCHANGED),
-            )
 
     def test_clear_requires_explicit_permission(self) -> None:
         user_key = "memory-clear"
@@ -270,7 +262,7 @@ class MemoryReviewerTest(unittest.TestCase):
         self.assertEqual(MemoryReviewStatus.STALE, result.status)
         self.assertIsNone(self.store.get_memory(user_key))
 
-    def test_explicit_input_replay_stale_and_invalid_values_skip_the_reviewer(
+    def test_explicit_input_replay_and_stale_skip_the_reviewer(
         self,
     ) -> None:
         user_key = "memory-current-validation"
@@ -305,30 +297,7 @@ class MemoryReviewerTest(unittest.TestCase):
             session.session_id,
             created_at=self.now - timedelta(seconds=1),
         )
-        invalid_cases = (
-            stale,
-            CurrentMemoryInput(
-                "another-user",
-                session.session_id,
-                new_turn_id(self.now + timedelta(seconds=1)),
-                "remember",
-                self.now + timedelta(seconds=1),
-            ),
-            CurrentMemoryInput(
-                user_key,
-                session.session_id,
-                "invalid",
-                "remember",
-                self.now + timedelta(seconds=1),
-            ),
-            CurrentMemoryInput(
-                user_key,
-                session.session_id,
-                new_turn_id(self.now + timedelta(seconds=1)),
-                "remember",
-                self.now + timedelta(seconds=2),
-            ),
-        )
+        invalid_cases = (stale,)
         for invalid in invalid_cases:
             with self.subTest(current_input=invalid), self.assertRaises(MemoryReviewValidationError):
                 reviewer.review_explicit_input(
@@ -590,40 +559,6 @@ class MemoryReviewerTest(unittest.TestCase):
         self.store.delete_memory("memory-keep")
         self.store.delete_memory("memory-keep")
         self.assertIsNone(self.store.get_memory("memory-keep"))
-
-    def test_misordered_store_turns_fail_before_review_or_write(self) -> None:
-        class MisorderedStore(InMemoryConversationStore):
-            def load_unreviewed_turns(self, **values):
-                return tuple(reversed(super().load_unreviewed_turns(**values)))
-
-        store = MisorderedStore()
-        session = store.get_or_create_active_session("misordered", now=self.now)
-        for offset in range(2):
-            created_at = self.now + timedelta(seconds=offset)
-            store.append_completed_turn(
-                user_key="misordered",
-                session_id=session.session_id,
-                turn_id=new_turn_id(created_at),
-                user_message="question",
-                assistant_message="answer",
-                created_at=created_at,
-            )
-        calls = []
-        reviewer = MemoryReviewer(store, lambda request: calls.append(request))
-        with self.assertRaises(StoreContractError):
-            reviewer.review_explicit_input(
-                user_key="misordered",
-                session_id=session.session_id,
-                current_input=self.current_input(
-                    "misordered",
-                    session.session_id,
-                    created_at=self.now + timedelta(minutes=1),
-                ),
-                now=self.now + timedelta(minutes=1),
-            )
-        self.assertEqual([], calls)
-        self.assertIsNone(store.get_memory("misordered"))
-
 
 if __name__ == "__main__":
     unittest.main()
