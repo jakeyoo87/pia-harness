@@ -1118,3 +1118,20 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentInstructionTest(unittest.TestCase):
+    def test_a_new_request_to_act_always_calls_its_tool(self) -> None:
+        """PIA 2026-12-18: an order asked again in the same chat was answered from an
+        earlier turn's answer instead of the order tool."""
+        from pia_harness.openrouter import AGENT_INSTRUCTION
+
+        text = " ".join(AGENT_INSTRUCTION.split())
+        self.assertIn("A new request to act (anything an execution tool does", text)
+        self.assertIn("an earlier result never answers it", text)
+        # The confirmation flow stays: agreeing is confirm, not a new request.
+        self.assertIn("Agreeing to a confirmation that is waiting is not a new request: it goes to confirm", text)
+        # Questions may still reuse a result that holds; changing facts are looked up again.
+        self.assertIn("An earlier result may answer a question again while it still holds", text)
+        self.assertIn("for a later question, look them up again", text)
+        self.assertNotIn("reusing earlier results when they still hold", text)
