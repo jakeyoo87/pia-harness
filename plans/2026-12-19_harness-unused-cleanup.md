@@ -128,7 +128,7 @@
   지워, 문자열 `"UNCHANGED"`가 `is` 분기를 지나 CLEAR로 처리된다(`allow_clear=True`면 기억이 비고 결과는 UNCHANGED). PIA는 어댑터가 만든
   enum을 넘기므로 지금 연결에서는 일어나지 않는다.
 - 나머지(응답 검사 위치, `answer_only`, 압축 시점·실패 표시, 캐시 전 추정)는 계획대로. PIA 고정 범위에 더할 사용처 없음.
-- 처리(제안, 사용자 확인 전): 타입 `MemoryReviewAction | str`와 enum 변환(잘못된 값은 `MemoryReviewValidationError`)을 되살린다. 변환은 형식
+- 처리(사용자 12/19, 제안대로): 타입 `MemoryReviewAction | str`와 enum 변환(잘못된 값은 `MemoryReviewValidationError`)을 되살린다. 변환은 형식
   검사가 아니라 공개 입력을 규칙이 쓰는 값으로 바꾸는 일이라 중복이 아니다. 문자열 `"UNCHANGED"`를 `allow_clear=True`로 넘겨도 기억이
   남는 테스트를 더한다.
 - 다시 확인(2026-12-19, 사용자 요청): 3700f3e에서 지운 줄을 179b20f·PIA main 649859418과 하나씩 대조. 지우면 안 되는 것은 문자열 액션 변환

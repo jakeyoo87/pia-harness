@@ -174,6 +174,26 @@ class MemoryReviewerTest(unittest.TestCase):
         self.assertEqual("", result.memory.memory_text)
         self.assertEqual(second.turn_id, result.memory.last_reviewed_turn_id)
 
+    def test_a_string_action_is_read_as_that_action(self) -> None:
+        # A host may give the action as a string: "UNCHANGED" keeps Memory even
+        # when clearing is allowed.
+        user_key = "memory-string-action"
+        session_id, first = self.session_and_turn(user_key)
+        self.assertTrue(
+            self.store.replace_memory(
+                MemoryDocument(user_key, "remembered", first.turn_id, self.now),
+                expected_last_reviewed_turn_id=None,
+            )
+        )
+        reviewer = MemoryReviewer(
+            self.store, lambda request: MemoryReviewOutput("UNCHANGED")
+        )
+
+        result = self.explicit(reviewer, user_key, session_id, allow_clear=True)
+
+        self.assertEqual(MemoryReviewStatus.UNCHANGED, result.status)
+        self.assertEqual("remembered", self.store.get_memory(user_key).memory_text)
+
     def test_explicit_current_input_creates_memory_before_turn_persistence(
         self,
     ) -> None:
@@ -366,6 +386,7 @@ class MemoryReviewerTest(unittest.TestCase):
         # The reply's form (the action, lengths) is the adapter's check; these
         # break the rules of their action.
         invalid_outputs = (
+            MemoryReviewOutput("INVALID"),
             MemoryReviewOutput(MemoryReviewAction.REPLACE, ""),
             MemoryReviewOutput(
                 MemoryReviewAction.UNCHANGED, change_summary=("change",)

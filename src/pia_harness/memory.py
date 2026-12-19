@@ -64,7 +64,7 @@ class MemoryReviewRequest:
 
 @dataclass(frozen=True, slots=True)
 class MemoryReviewOutput:
-    action: MemoryReviewAction
+    action: MemoryReviewAction | str
     memory_text: str | None = None
     change_summary: tuple[str, ...] = ()
 
@@ -234,9 +234,12 @@ def _validated_output(
     current_memory_text: str,
     allow_clear: bool,
 ) -> tuple[MemoryReviewAction, str, tuple[str, ...]]:
-    # The adapter checks the reply's form (the action, the text's type and length,
-    # the change summary); these are the rules of each action.
-    action = output.action
+    # The adapter checks the reply's form (the text's length, the change summary);
+    # these are the rules of each action. A host may give the action as a string.
+    try:
+        action = MemoryReviewAction(output.action)
+    except ValueError as error:
+        raise MemoryReviewValidationError("review action is invalid") from error
     summary = output.change_summary
     if action is MemoryReviewAction.UNCHANGED:
         if output.memory_text is not None or summary:
