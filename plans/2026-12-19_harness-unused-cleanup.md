@@ -131,3 +131,7 @@
 - 처리(제안, 사용자 확인 전): 타입 `MemoryReviewAction | str`와 enum 변환(잘못된 값은 `MemoryReviewValidationError`)을 되살린다. 변환은 형식
   검사가 아니라 공개 입력을 규칙이 쓰는 값으로 바꾸는 일이라 중복이 아니다. 문자열 `"UNCHANGED"`를 `allow_clear=True`로 넘겨도 기억이
   남는 테스트를 더한다.
+- 다시 확인(2026-12-19, 사용자 요청): 3700f3e에서 지운 줄을 179b20f·PIA main 649859418과 하나씩 대조. 지우면 안 되는 것은 문자열 액션 변환
+  하나. 나머지는 다른 곳이 이미 막는다: 응답 형식·도구 호출 ID·빈 답(어댑터 `_reply_result`), 기억 길이(어댑터 + 저장소 `replace_memory`, PIA
+  DynamoDB 저장소도 확인), 변경 요약 개수(어댑터 + `_add_changes`). 실패 표시는 `_run_generation`에서 True가 된 적이 없었다. 바뀐 생성자·인자는
+  옛 호출이 TypeError로 바로 드러난다. `AssembledPromptContext`의 위치 인자 순서가 바뀌었지만 하네스 밖에서 만드는 곳이 없다(PIA 없음).
