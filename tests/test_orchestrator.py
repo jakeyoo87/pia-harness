@@ -27,7 +27,6 @@ from pia_harness import (
     MemoryReviewResult,
     MemoryReviewStatus,
     ModelReply,
-    ModelTokenBudget,
     OrchestratorStatus,
     PreparationResult,
     PreparedAction,
@@ -217,14 +216,11 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.compactor = FakeCompactor()
         self.delivered = []
         self.delivered_choices = []
-        self.token_budget = ModelTokenBudget(1_000, 100)
 
     def orchestrator(
         self,
         generate,
         *,
-        counter=None,
-        count=None,
         deliver=None,
         failure_notice="memory update failed",
         progress=None,
@@ -236,7 +232,6 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
     ):
         """generate returns a GeneratedAnswer (the model answers at once) or a
         ModelReply. memory_action makes the model call the memory tool first."""
-        counter = counter or (lambda parts: sum(len(part.content) for part in parts))
 
         async def default_deliver(user_key, text, choices):
             self.delivered.append((user_key, text))
@@ -251,15 +246,12 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
 
         return ConversationOrchestrator(
             store=self.store,
-            assembler=PromptContextAssembler(
-                count or (lambda parts, tools: counter(parts))
-            ),
+            assembler=PromptContextAssembler(),
             memory_reviewer=self.memory,
             compactor=self.compactor,
             generate_reply=reply,
             deliver=deliver or default_deliver,
             system_prompt="system",
-            token_budget=self.token_budget,
             model_id="model",
             explicit_memory_failure_notice=failure_notice,
             progress=progress,
@@ -1283,7 +1275,9 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("answer", self.delivered[-1][1])
         # The tool name and the error class only, never the message.
         self.assertEqual(
-            ["WARNING:pia_harness:harness.tool_failed tool=search error_type=AttributeError"],
+            [
+                "WARNING:pia_harness:harness.tool_failed tool=search error_type=AttributeError"
+            ],
             logs.output,
         )
 

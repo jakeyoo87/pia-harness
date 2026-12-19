@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any
 
-from .budget import ModelTokenBudget
 from .compaction import ContextUsage, TokenCompactor
 from .context import (
     AssembledPromptContext,
@@ -409,7 +408,6 @@ class ConversationOrchestrator:
         generate_reply: Callable[[AssembledPromptContext], Awaitable[ModelReply]],
         deliver: Callable[[str, str, Choices | None], Awaitable[None]],
         system_prompt: str,
-        token_budget: ModelTokenBudget,
         model_id: str,
         explicit_memory_failure_notice: str,
         # (user_key, turn_id, step); step None means the Turn has ended.
@@ -449,7 +447,6 @@ class ConversationOrchestrator:
         self._research_timeout_seconds = float(research_timeout_seconds)
         self._deliver = deliver
         self._system_prompt = system_prompt
-        self._token_budget = token_budget
         self._model_id = model_id
         self._explicit_memory_failure_notice = explicit_memory_failure_notice.strip()
         self._states: dict[str, _UserState] = {}
@@ -527,8 +524,6 @@ class ConversationOrchestrator:
         generation_id: int,
         batch: tuple[_Submission, ...],
     ) -> None:
-        memory_failed = False
-        compaction_failed = False
         progress_started = False
         request_at = batch[-1].value.accepted_at
         offered = self._pending_actions.get(user_key, ())
@@ -673,8 +668,6 @@ class ConversationOrchestrator:
                             round_index=round_index,
                             tool_observations=observations,
                             kept_observations=kept_observations,
-                            memory_failed=memory_failed,
-                            compaction_failed=compaction_failed,
                             host_document=document,
                             first_usage=first_usage,
                         ),
@@ -730,8 +723,6 @@ class ConversationOrchestrator:
                     session=session,
                     answer=answer,
                     memory_action=memory_action,
-                    memory_failed=memory_failed,
-                    compaction_failed=compaction_failed,
                     prepared=tuple(prepared),
                     applied=tuple(applied),
                     choices=choices,
@@ -746,11 +737,7 @@ class ConversationOrchestrator:
                 state,
                 generation_id,
                 batch,
-                ConversationResult(
-                    OrchestratorStatus.ABANDONED,
-                    memory_failed=memory_failed,
-                    compaction_failed=compaction_failed,
-                ),
+                ConversationResult(OrchestratorStatus.ABANDONED),
                 clear_pending=True,
             )
         except asyncio.CancelledError:
@@ -761,11 +748,7 @@ class ConversationOrchestrator:
                 state,
                 generation_id,
                 batch,
-                ConversationResult(
-                    OrchestratorStatus.GENERATION_FAILED,
-                    memory_failed=memory_failed,
-                    compaction_failed=compaction_failed,
-                ),
+                ConversationResult(OrchestratorStatus.GENERATION_FAILED),
                 clear_pending=False,
             )
         finally:
@@ -1044,43 +1027,12 @@ class ConversationOrchestrator:
                 now=batch[-1].value.accepted_at,
             ),
         )
-        return self._assemble(
-            user_key,
-            session,
-            memory,
-            conversation,
-            combined,
-            tool_observations,
-            tools=tools,
-            answer_only=answer_only,
-            note=note,
-            closing_note=closing_note,
-            host_document=host_document,
-        )
-
-    def _assemble(
-        self,
-        user_key: str,
-        session: ActiveSession,
-        memory: Any,
-        conversation: Any,
-        current_user_message: str,
-        tool_observations: tuple[ToolObservation, ...] = (),
-        *,
-        tools: tuple[ToolSpec, ...] = (),
-        answer_only: bool = False,
-        note: str | None = None,
-        closing_note: str | None = None,
-        host_document: str | None = None,
-    ) -> AssembledPromptContext:
         return self._assembler.assemble(
             user_key=user_key,
-            session_id=session.session_id,
             system_prompt=self._system_prompt,
             memory=memory,
             conversation=conversation,
-            current_user_message=current_user_message,
-            token_budget=self._token_budget,
+            current_user_message=combined,
             tool_observations=tool_observations,
             tools=tools,
             answer_only=answer_only,
@@ -1103,8 +1055,6 @@ class ConversationOrchestrator:
         round_index: int,
         tool_observations: tuple[ToolObservation, ...],
         kept_observations: tuple[ToolObservation, ...],
-        memory_failed: bool,
-        compaction_failed: bool,
         host_document: str | None,
         first_usage: ContextUsage | None,
     ) -> tuple[ConversationResult, bool]:
@@ -1146,8 +1096,6 @@ class ConversationOrchestrator:
             session=session,
             answer=answer,
             memory_action=MemoryAction.NONE,
-            memory_failed=memory_failed,
-            compaction_failed=compaction_failed,
             tool_observations=(*kept_observations, *made),
             first_usage=first_usage,
         )
@@ -1207,8 +1155,6 @@ class ConversationOrchestrator:
         session: ActiveSession,
         answer: GeneratedAnswer,
         memory_action: MemoryAction,
-        memory_failed: bool,
-        compaction_failed: bool,
         prepared: tuple[_PendingAction, ...] = (),
         applied: tuple[tuple[int, _PendingAction], ...] = (),
         confirmation_expired: bool = False,
@@ -1218,7 +1164,8 @@ class ConversationOrchestrator:
     ) -> tuple[ConversationResult, bool]:
         changes: list[str] = []
         notices: list[str] = []
-        explicit_memory_failed = False
+        memory_failed = False
+        compaction_failed = False
         now = batch[-1].value.accepted_at
         combined = _combined_message(batch)
         async with state.commit_lock:
@@ -1256,15 +1203,13 @@ class ConversationOrchestrator:
                     )
                     if review is not None and review.status is MemoryReviewStatus.STALE:
                         memory_failed = True
-                        explicit_memory_failed = True
                     else:
                         _add_changes(changes, notices, review)
                 except ConversationAbandoned:
                     raise
                 except Exception:  # noqa: BLE001 - reported as memory_failed
                     memory_failed = True
-                    explicit_memory_failed = True
-            if explicit_memory_failed:
+            if memory_failed:
                 _add_notice(changes, notices, self._explicit_memory_failure_notice)
             if confirmation_expired:
                 _add_notice(changes, notices, CONFIRMATION_EXPIRED_NOTICE)
@@ -1338,20 +1283,17 @@ class ConversationOrchestrator:
             # not wait for it. The model's reported usage decides, not an
             # estimate.
             context_usage = _context_usage(first_usage, answer.usage)
-            size: dict[str, Any] = {
-                "token_budget": self._token_budget,
-                "model_id": self._model_id,
-                "estimated_context_tokens": answer.estimated_total_tokens,
-                "usage": context_usage,
-            }
             try:
-                if self._compactor.should_compact(**size):
+                if self._compactor.should_compact(
+                    model_id=self._model_id,
+                    estimated_context_tokens=answer.estimated_total_tokens,
+                    usage=context_usage,
+                ):
                     await _durable_call(
                         self._compactor.compact,
                         user_key=user_key,
                         session_id=session.session_id,
                         now=now,
-                        **size,
                     )
             except ConversationAbandoned:
                 raise
@@ -1589,38 +1531,11 @@ def _combined_message(batch: tuple[_Submission, ...]) -> str:
     return MESSAGE_SEPARATOR.join(item.value.message for item in batch)
 
 
-def _validate_generated_answer(answer: GeneratedAnswer) -> None:
-    if not isinstance(answer, GeneratedAnswer):
-        raise ValueError("the answer has the wrong type")  # noqa: TRY004 - ValueError is the contract
-    if not isinstance(answer.text, str) or not answer.text:
-        raise ValueError("generated answer text is required")
-    if not isinstance(answer.model_id, str) or not answer.model_id:
-        raise ValueError("generated answer model_id is required")
-    if (
-        isinstance(answer.estimated_total_tokens, bool)
-        or not isinstance(answer.estimated_total_tokens, int)
-        or answer.estimated_total_tokens < 0
-    ):
-        raise ValueError("estimated_total_tokens must be a non-negative integer")
-
-
 def _validate_reply(reply: ModelReply, answer_only: bool) -> None:
-    if not isinstance(reply, ModelReply):
-        raise ValueError("generate_reply returned the wrong type")  # noqa: TRY004 - ValueError is the contract
-    if reply.answer is not None:
-        if reply.tool_calls:
-            raise ValueError("a reply is either tool calls or an answer")
-        _validate_generated_answer(reply.answer)
-        return
-    if answer_only or not reply.tool_calls:
+    # The adapter checks the response itself (an answer or distinct tool calls);
+    # calling tools when only an answer was asked for is the model's choice.
+    if answer_only and reply.answer is None:
         raise ValueError("the reply has no answer")
-    ids = [call.call_id for call in reply.tool_calls]
-    if (
-        not all(isinstance(call, ToolCall) for call in reply.tool_calls)
-        or not all(ids)
-        or len(set(ids)) != len(ids)
-    ):
-        raise ValueError("tool calls need distinct IDs")
 
 
 def _log_tool_failure(name: str, error: Exception) -> None:

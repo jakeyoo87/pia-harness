@@ -17,7 +17,6 @@ from pia_harness import (
     CurrentMemoryInput,
     MemoryReviewAction,
     MemoryReviewRequest,
-    ModelTokenBudget,
     OpenRouterModelAdapter,
     OpenRouterModelError,
     PromptContextKind,
@@ -169,7 +168,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         return OpenRouterModelAdapter(
             api_key=FAKE_KEY,
             model_id=model_id,
-            token_budget=ModelTokenBudget(1_000, 100),
+            response_tokens=100,
             timeout_seconds=5,
             sync_client=sync_client,
             async_client=async_client,
@@ -193,7 +192,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter = self.adapter(handler)
         bare = ReadToolDefinition("latest", "Latest prices", None)
         parts = answer_parts()
-        context = AssembledPromptContext(parts, 10, 900, tools=(SEARCH, bare))
+        context = AssembledPromptContext(parts, tools=(SEARCH, bare))
         reply = await adapter.generate_reply(context)
 
         self.assertIsNone(reply.answer)
@@ -248,14 +247,12 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         from pia_harness import PromptContextAssembler
         from pia_harness.session import ConversationContext
 
-        context = PromptContextAssembler(lambda parts, tools: 1).assemble(
+        context = PromptContextAssembler().assemble(
             user_key="user",
-            session_id="session",
             system_prompt="system",
             memory=None,
             conversation=ConversationContext(summary=None, turns=()),
             current_user_message="질문",
-            token_budget=ModelTokenBudget(1_000, 100),
             tool_observations=(
                 ToolObservation("search", '{"query":"a"}', "result a", "c1", 0),
                 ToolObservation("search", '{"query":"b"}', "result b", "c2", 0),
@@ -317,7 +314,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
 
         adapter = self.adapter(handler, model_id="openai/gpt-6-luna")
         for user_key in ("member-a", "member-a", "member-b"):
-            context = AssembledPromptContext(answer_parts(), 10, 900, user_key)
+            context = AssembledPromptContext(answer_parts(), user_key)
             await adapter.generate_reply(context)
         keys = [request["prompt_cache_key"] for request in requests]
 
@@ -330,7 +327,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("cache_control", requests[0])
         self.assertIsInstance(requests[0]["messages"][0]["content"], str)
 
-        await adapter.generate_reply(AssembledPromptContext(answer_parts(), 10, 900))
+        await adapter.generate_reply(AssembledPromptContext(answer_parts()))
         self.assertNotIn("prompt_cache_key", requests[-1])
         self.assertNotIn("session_id", requests[-1])
 
@@ -344,7 +341,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         luna = self.adapter(handler, model_id="openai/gpt-6-luna")
         haiku = self.adapter(handler, model_id="anthropic/claude-haiku-5.5")
         for adapter in (luna, haiku):
-            context = AssembledPromptContext(answer_parts(), 10, 900, "member-a")
+            context = AssembledPromptContext(answer_parts(), "member-a")
             await adapter.generate_reply(context)
         openai, anthropic = requests
 
@@ -426,9 +423,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         tool = ReadToolDefinition("search", "Search.", AsyncMock())
         for answer_only in (False, True):
             await adapter.generate_reply(
-                AssembledPromptContext(
-                    answer_parts(), 10, 900, "member-a", (tool,), answer_only
-                )
+                AssembledPromptContext(answer_parts(), "member-a", (tool,), answer_only)
             )
         normal, answer = requests
         self.assertEqual(normal["tools"], answer["tools"])
@@ -450,7 +445,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter = self.adapter(handler)
         tool = ReadToolDefinition("search", "Search.", AsyncMock())
         reply = await adapter.generate_reply(
-            AssembledPromptContext(answer_parts(), 10, 900, "member-a", (tool,))
+            AssembledPromptContext(answer_parts(), "member-a", (tool,))
         )
         self.assertEqual(ContextUsage("vendor/exact-model", 920, 900, 20), reply.usage)
 
@@ -462,9 +457,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             return chat_response(answer_content())
 
         adapter = self.adapter(handler)
-        await adapter.generate_reply(
-            AssembledPromptContext(answer_parts(), 10, 900, "member-a")
-        )
+        await adapter.generate_reply(AssembledPromptContext(answer_parts(), "member-a"))
 
         self.assertEqual(32, len(requests[0]["session_id"]))
         self.assertNotIn("prompt_cache_key", requests[0])
@@ -554,7 +547,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
 
         adapter = self.adapter(handler)
         parts = answer_parts()
-        result = await answer(adapter, AssembledPromptContext(parts, 10, 900))
+        result = await answer(adapter, AssembledPromptContext(parts))
 
         self.assertEqual("핵심만 답할게요.", result.text)
         self.assertEqual(27, result.estimated_total_tokens)
@@ -602,12 +595,31 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             return chat_response("답변")
 
-        adapter = self.adapter(handler)
+        requests: list[dict[str, Any]] = []
+
+        def recorded(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return handler(request)
+
+        # A model whose cache marks go inside the messages: the estimate counts the
+        # request before them, the same as the conversation the next Turn sends.
+        adapter = self.adapter(recorded, model_id="anthropic/claude-haiku-5.5")
         parts = answer_parts()
-        result = await answer(adapter, AssembledPromptContext(parts, 10, 900))
+        result = await answer(adapter, AssembledPromptContext(parts))
         self.assertIsNone(result.usage)
-        self.assertGreater(
-            result.estimated_total_tokens, adapter.count_input_tokens(parts)
+        before_marks = adapter.count_input_tokens(parts)
+        self.assertEqual(
+            before_marks + len("답변".encode()), result.estimated_total_tokens
+        )
+        sent = {"messages": requests[0]["messages"]}
+        self.assertIn("cache_control", json.dumps(sent))
+        self.assertNotEqual(
+            before_marks,
+            len(
+                json.dumps(
+                    sent, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+                ).encode()
+            ),
         )
 
     def test_memory_review_has_no_completion_cap_and_converts_changes_to_tuple(
@@ -745,7 +757,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(output.token_count)
 
     async def test_invalid_outputs_and_usage_fail_closed(self) -> None:
-        offered = AssembledPromptContext(answer_parts(), 10, 900, tools=(SEARCH,))
+        offered = AssembledPromptContext(answer_parts(), tools=(SEARCH,))
         cases = (
             (chat_response(""), offered),
             (chat_response(None), offered),
@@ -764,7 +776,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             # A tool call when no tool was offered.
             (
                 chat_response(None, tool_calls=[tool_call("c1", "search", "{}")]),
-                AssembledPromptContext(answer_parts(), 10, 900),
+                AssembledPromptContext(answer_parts()),
             ),
         )
         for index, (response, context) in enumerate(cases):
@@ -784,9 +796,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         with self.assertRaisesRegex(OpenRouterModelError, "openrouter.invalid_usage"):
-            await adapter.generate_reply(
-                AssembledPromptContext(answer_parts(), 10, 900)
-            )
+            await adapter.generate_reply(AssembledPromptContext(answer_parts()))
 
     async def test_errors_do_not_retain_secrets_prompts_or_response_bodies(
         self,
@@ -798,9 +808,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
 
         adapter = self.adapter(handler)
         with self.assertRaises(OpenRouterModelError) as caught:
-            await adapter.generate_reply(
-                AssembledPromptContext(answer_parts(), 10, 900)
-            )
+            await adapter.generate_reply(AssembledPromptContext(answer_parts()))
         error = caught.exception
         rendered = f"{error!s} {error!r}"
         self.assertEqual(500, error.status)
@@ -851,9 +859,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(event=event):
                 adapter = self.adapter(handler)
                 with self.assertRaises(OpenRouterModelError) as caught:
-                    await adapter.generate_reply(
-                        AssembledPromptContext(answer_parts(), 10, 900)
-                    )
+                    await adapter.generate_reply(AssembledPromptContext(answer_parts()))
                 self.assertEqual(event, caught.exception.event)
                 self.assertIsNone(caught.exception.__cause__)
                 rendered = f"{caught.exception!s} {caught.exception!r}"
@@ -869,7 +875,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             calls.append(request.content)
             return chat_response("" if len(calls) == 1 else answer_content())
 
-        context = AssembledPromptContext(answer_parts(), 10, 900)
+        context = AssembledPromptContext(answer_parts())
         self.assertEqual(1, self.adapter(handler).max_attempts)
         with self.assertRaises(OpenRouterModelError):
             await self.adapter(handler).generate_reply(context)
@@ -885,7 +891,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         sleeper.assert_awaited_once_with(1.0)
 
     async def test_retryable_http_statuses_retry_once(self) -> None:
-        context = AssembledPromptContext(answer_parts(), 10, 900)
+        context = AssembledPromptContext(answer_parts())
         for status in (408, 500, 520, 599):
             with self.subTest(status=status):
                 calls = 0
@@ -920,13 +926,13 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             self.assertRaisesRegex(OpenRouterModelError, "openrouter.http_error"),
         ):
             await self.adapter(handler, max_attempts=2).generate_reply(
-                AssembledPromptContext(answer_parts(), 10, 900)
+                AssembledPromptContext(answer_parts())
             )
         self.assertEqual(2, calls)
         sleeper.assert_awaited_once_with(1.0)
 
     async def test_permanent_failures_and_truncation_do_not_retry(self) -> None:
-        context = AssembledPromptContext(answer_parts(), 10, 900)
+        context = AssembledPromptContext(answer_parts())
         for status in (400, 401, 403, 404, 429, 501):
             with self.subTest(status=status):
                 calls = 0
@@ -973,6 +979,27 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
             await self.adapter(invalid_usage, max_attempts=2).generate_reply(context)
         self.assertEqual(1, calls)
 
+    def test_memory_review_refuses_a_reply_of_the_wrong_form(self) -> None:
+        valid = {"action": "REPLACE", "memory_text": "new", "change_summary": []}
+        replies = (
+            {**valid, "action": "INVALID"},
+            {**valid, "memory_text": "x" * 4_001},
+            {**valid, "change_summary": ["1", "2", "3", "4"]},
+            {**valid, "change_summary": ["x" * 201]},
+            {**valid, "change_summary": [" "]},
+        )
+        for reply in replies:
+            with self.subTest(reply=reply):
+                adapter = self.adapter(
+                    lambda request, value=reply: chat_response(json.dumps(value))
+                )
+                with self.assertRaises(OpenRouterModelError):
+                    adapter.review_memory(
+                        MemoryReviewRequest(
+                            "review", "old", (completed_turn(),), 4_000, False
+                        )
+                    )
+
     def test_sync_memory_review_retries_invalid_output_once(self) -> None:
         calls = 0
 
@@ -1015,7 +1042,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter = self.adapter(handler, max_attempts=2)
         with patch("pia_harness.openrouter.asyncio.sleep", new=blocked_sleep):
             task = asyncio.create_task(
-                adapter.generate_reply(AssembledPromptContext(answer_parts(), 10, 900))
+                adapter.generate_reply(AssembledPromptContext(answer_parts()))
             )
             await sleeping.wait()
             task.cancel()
@@ -1024,7 +1051,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, calls)
 
     async def test_envelope_failures_retry_only_when_transient(self) -> None:
-        context = AssembledPromptContext(answer_parts(), 10, 900)
+        context = AssembledPromptContext(answer_parts())
         refused = {
             "model": "vendor/exact-model",
             "choices": [{"message": {"content": "", "refusal": "declined"}}],
@@ -1084,7 +1111,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
 
         adapter = self.adapter(handler)
         task = asyncio.create_task(
-            adapter.generate_reply(AssembledPromptContext(answer_parts(), 10, 900))
+            adapter.generate_reply(AssembledPromptContext(answer_parts()))
         )
         await started.wait()
         task.cancel()
@@ -1106,7 +1133,7 @@ class OpenRouterModelAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter = OpenRouterModelAdapter(
             api_key=FAKE_KEY,
             model_id="vendor/exact-model",
-            token_budget=ModelTokenBudget(1_000, 100),
+            response_tokens=100,
             timeout_seconds=5,
         )
         sync_client = adapter._sync_client
@@ -1130,8 +1157,13 @@ class AgentInstructionTest(unittest.TestCase):
         self.assertIn("A new request to act (anything an execution tool does", text)
         self.assertIn("an earlier result never answers it", text)
         # The confirmation flow stays: agreeing is confirm, not a new request.
-        self.assertIn("Agreeing to a confirmation that is waiting is not a new request: it goes to confirm", text)
+        self.assertIn(
+            "Agreeing to a confirmation that is waiting is not a new request: it goes to confirm",
+            text,
+        )
         # Questions may still reuse a result that holds; changing facts are looked up again.
-        self.assertIn("An earlier result may answer a question again while it still holds", text)
+        self.assertIn(
+            "An earlier result may answer a question again while it still holds", text
+        )
         self.assertIn("for a later question, look them up again", text)
         self.assertNotIn("reusing earlier results when they still hold", text)

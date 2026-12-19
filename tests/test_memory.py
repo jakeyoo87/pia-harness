@@ -299,7 +299,10 @@ class MemoryReviewerTest(unittest.TestCase):
         )
         invalid_cases = (stale,)
         for invalid in invalid_cases:
-            with self.subTest(current_input=invalid), self.assertRaises(MemoryReviewValidationError):
+            with (
+                self.subTest(current_input=invalid),
+                self.assertRaises(MemoryReviewValidationError),
+            ):
                 reviewer.review_explicit_input(
                     user_key=user_key,
                     session_id=session.session_id,
@@ -360,22 +363,10 @@ class MemoryReviewerTest(unittest.TestCase):
         user_key = "memory-invalid"
         session_id, turn = self.session_and_turn(user_key)
 
+        # The reply's form (the action, lengths) is the adapter's check; these
+        # break the rules of their action.
         invalid_outputs = (
-            MemoryReviewOutput("INVALID"),
             MemoryReviewOutput(MemoryReviewAction.REPLACE, ""),
-            MemoryReviewOutput(
-                MemoryReviewAction.REPLACE, "x" * (MEMORY_MAX_CHARS + 1)
-            ),
-            MemoryReviewOutput(
-                MemoryReviewAction.REPLACE,
-                "valid",
-                ("1", "2", "3", "4"),
-            ),
-            MemoryReviewOutput(
-                MemoryReviewAction.REPLACE,
-                "valid",
-                ("x" * 201,),
-            ),
             MemoryReviewOutput(
                 MemoryReviewAction.UNCHANGED, change_summary=("change",)
             ),
@@ -559,6 +550,7 @@ class MemoryReviewerTest(unittest.TestCase):
         self.store.delete_memory("memory-keep")
         self.store.delete_memory("memory-keep")
         self.assertIsNone(self.store.get_memory("memory-keep"))
+
 
 if __name__ == "__main__":
     unittest.main()

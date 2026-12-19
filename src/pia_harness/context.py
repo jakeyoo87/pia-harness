@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
-from .budget import ModelTokenBudget
 from .session import ConversationContext, MemoryDocument, ToolObservation
 
 
@@ -49,8 +48,6 @@ class PromptContextPart:
 @dataclass(frozen=True, slots=True)
 class AssembledPromptContext:
     parts: tuple[PromptContextPart, ...]
-    estimated_input_tokens: int
-    input_budget: int
     user_key: str = ""
     # The tools this request shows the model. The list stays the same through
     # a conversation (a changed list loses the whole prompt cache); answer_only
@@ -73,25 +70,14 @@ class ToolSpec(Protocol):
 
 
 class PromptContextAssembler:
-    def __init__(
-        self,
-        # Counts the whole request: the parts and the tools offered with them.
-        count_input_tokens: Callable[
-            [tuple[PromptContextPart, ...], tuple[ToolSpec, ...]], int
-        ],
-    ) -> None:
-        self._count_input_tokens = count_input_tokens
-
     def assemble(
         self,
         *,
         user_key: str,
-        session_id: str,
         system_prompt: str,
         memory: MemoryDocument | None,
         conversation: ConversationContext,
         current_user_message: str,
-        token_budget: ModelTokenBudget,
         tool_observations: tuple[ToolObservation, ...] = (),
         tools: tuple[ToolSpec, ...] = (),
         note: str | None = None,
@@ -99,7 +85,6 @@ class PromptContextAssembler:
         host_document: str | None = None,
         answer_only: bool = False,
     ) -> AssembledPromptContext:
-        input_budget = token_budget.input_tokens
         parts = _parts(
             system_prompt=system_prompt,
             host_document=host_document,
@@ -110,10 +95,7 @@ class PromptContextAssembler:
             note=note,
             closing_note=closing_note,
         )
-        estimated_input_tokens = self._count_input_tokens(parts, tools)
-        return AssembledPromptContext(
-            parts, estimated_input_tokens, input_budget, user_key, tools, answer_only
-        )
+        return AssembledPromptContext(parts, user_key, tools, answer_only)
 
 
 def _parts(
@@ -226,6 +208,11 @@ def _tool_parts(
             for observation in observations
         )
     return parts
+
+
+def label(name: str, content: str) -> str:
+    """A block of text the model reads with its name before and after."""
+    return f"[{name}]\n{content}\n[End {name}]"
 
 
 def _note(text: str) -> PromptContextPart:

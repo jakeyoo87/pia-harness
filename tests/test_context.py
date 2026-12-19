@@ -4,12 +4,10 @@ import unittest
 from datetime import UTC, datetime, timedelta
 
 from pia_harness import (
-    DEFAULT_MAX_RESPONSE_TOKENS,
     AssembledPromptContext,
     CompletedTurn,
     ConversationContext,
     MemoryDocument,
-    ModelTokenBudget,
     PromptContextAssembler,
     PromptContextKind,
     PromptTrust,
@@ -57,10 +55,9 @@ class PromptContextAssemblerTest(unittest.TestCase):
             expires_at=int((created_at + timedelta(days=30)).timestamp()),
         )
 
-    def assemble(self, counter, **overrides) -> AssembledPromptContext:
+    def assemble(self, **overrides) -> AssembledPromptContext:
         values = {
             "user_key": self.user_key,
-            "session_id": self.session_id,
             "system_prompt": "PIA system policy",
             "memory": self.memory,
             "conversation": ConversationContext(
@@ -68,29 +65,19 @@ class PromptContextAssemblerTest(unittest.TestCase):
                 turns=(self.first, self.second),
             ),
             "current_user_message": "현재 질문",
-            "token_budget": ModelTokenBudget(10_000, 1_000),
         }
         values.update(overrides)
-        return PromptContextAssembler(lambda parts, tools: counter(parts)).assemble(
-            **values
-        )
+        return PromptContextAssembler().assemble(**values)
 
     def test_tool_calls_follow_user_input_grouped_by_response(self) -> None:
-        counted = []
         tools = ("tool-spec",)
 
-        def count(parts, offered):
-            counted.append(offered)
-            return 1
-
-        result = PromptContextAssembler(count).assemble(
+        result = PromptContextAssembler().assemble(
             user_key=self.user_key,
-            session_id=self.session_id,
             system_prompt="PIA system policy",
             memory=None,
             conversation=ConversationContext(summary=None, turns=()),
             current_user_message="현재 질문",
-            token_budget=ModelTokenBudget(10_000, 1_000),
             tool_observations=(
                 ToolObservation("search", '{"query":"a"}', "result a", "c1", 0),
                 ToolObservation("search", '{"query":"b"}', "result b", "c2", 0),
@@ -100,8 +87,6 @@ class PromptContextAssemblerTest(unittest.TestCase):
             note="waiting actions",
             closing_note="answer now",
         )
-        # The counter sees the tools offered with the request.
-        self.assertEqual([tools], counted)
         self.assertEqual(tools, result.tools)
         self.assertEqual(
             [
@@ -127,13 +112,7 @@ class PromptContextAssemblerTest(unittest.TestCase):
         self.assertEqual(self.user_key, result.user_key)
 
     def test_full_context_has_exact_order_content_and_trust(self) -> None:
-        counted = []
-
-        def count(parts):
-            counted.append(parts)
-            return 123
-
-        result = self.assemble(count)
+        result = self.assemble()
         self.assertEqual(
             (
                 PromptContextKind.SYSTEM,
@@ -171,16 +150,11 @@ class PromptContextAssemblerTest(unittest.TestCase):
                 for part in (*result.parts[1:-3], *result.parts[-2:])
             )
         )
-        self.assertEqual((result.parts,), tuple(counted))
-        self.assertEqual(123, result.estimated_input_tokens)
-        self.assertEqual(9_000, result.input_budget)
-        self.assertFalse(hasattr(result, "context_limit"))
-        self.assertFalse(hasattr(result, "reserved_response_tokens"))
 
     def test_the_host_document_and_memory_follow_the_earlier_turns(self) -> None:
         # They change between requests; the earlier Turns before them stay the
         # same, so the prompt cache keeps them.
-        result = self.assemble(lambda parts: 1, host_document="투자 운영 현황")
+        result = self.assemble(host_document="투자 운영 현황")
         kinds = [part.kind for part in result.parts]
         self.assertEqual(
             [
@@ -203,7 +177,6 @@ class PromptContextAssemblerTest(unittest.TestCase):
     def test_a_summary_alone_still_closes_earlier_turns(self) -> None:
         # Turns past their retention are gone while the Summary stays.
         result = self.assemble(
-            lambda parts: 1,
             conversation=ConversationContext(summary=self.summary, turns=()),
         )
         self.assertEqual(
@@ -226,7 +199,6 @@ class PromptContextAssemblerTest(unittest.TestCase):
             self.now,
         )
         result = self.assemble(
-            lambda parts: 2,
             memory=empty_memory,
             conversation=ConversationContext(summary=None, turns=()),
         )
@@ -234,41 +206,6 @@ class PromptContextAssemblerTest(unittest.TestCase):
             (PromptContextKind.SYSTEM, PromptContextKind.CURRENT_USER),
             tuple(part.kind for part in result.parts),
         )
-
-    def test_the_estimate_is_reported_and_not_checked_against_the_budget(
-        self,
-    ) -> None:
-        # The estimate counts bytes and can be far above the real tokens, so
-        # the model's own limit decides; Compaction keeps the size down.
-        over = self.assemble(
-            lambda parts: 91,
-            token_budget=ModelTokenBudget(100, 10),
-        )
-        self.assertEqual(91, over.estimated_input_tokens)
-        self.assertEqual(90, over.input_budget)
-
-    def test_counter_failure_propagates_and_budget_default_is_shared(self) -> None:
-        def fail(parts):
-            raise RuntimeError("counter unavailable")
-
-        with self.assertRaisesRegex(RuntimeError, "counter unavailable"):
-            self.assemble(fail)
-
-        token_budget = ModelTokenBudget(5_000)
-        self.assertEqual(DEFAULT_MAX_RESPONSE_TOKENS, token_budget.response_tokens)
-        default_reserve = PromptContextAssembler(lambda parts, tools: 1).assemble(
-            user_key=self.user_key,
-            session_id=self.session_id,
-            system_prompt="PIA system policy",
-            memory=None,
-            conversation=ConversationContext(summary=None, turns=()),
-            current_user_message="현재 질문",
-            token_budget=token_budget,
-        )
-        self.assertEqual(
-            5_000 - DEFAULT_MAX_RESPONSE_TOKENS, default_reserve.input_budget
-        )
-        self.assertEqual(904, default_reserve.input_budget)
 
 
 if __name__ == "__main__":

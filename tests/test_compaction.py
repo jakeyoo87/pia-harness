@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 from pia_harness import (
     CompactionPolicy,
     ContextUsage,
-    ModelTokenBudget,
     RollingSummary,
     SummaryOutput,
     SummaryValidationError,
@@ -22,7 +21,6 @@ class TokenCompactionTest(unittest.TestCase):
         self.store = InMemoryConversationStore()
         self.now = datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
         self.policy = CompactionPolicy(trigger_tokens=81, tail_chars=10)
-        self.token_budget = ModelTokenBudget(100, 10)
 
     def append_turns(
         self,
@@ -48,7 +46,7 @@ class TokenCompactionTest(unittest.TestCase):
             )
         return turns
 
-    def compact(self, user_key, session_id, summarize, *, token_budget=None):
+    def compact(self, user_key, session_id, summarize):
         return TokenCompactor(
             self.store,
             summarize,
@@ -57,10 +55,6 @@ class TokenCompactionTest(unittest.TestCase):
         ).compact(
             user_key=user_key,
             session_id=session_id,
-            token_budget=token_budget or self.token_budget,
-            model_id="nemotron",
-            estimated_context_tokens=0,
-            usage=ContextUsage("nemotron", 90),
             now=self.now + timedelta(minutes=1),
         )
 
@@ -70,12 +64,10 @@ class TokenCompactionTest(unittest.TestCase):
             (128_000, 20_000, 10_000),
             (policy.trigger_tokens, policy.tail_chars, policy.summary_chars),
         )
-        # The budget is the model's own window, far above the trigger.
-        token_budget = ModelTokenBudget(1_050_000)
+        compactor = TokenCompactor(self.store, lambda request: None, policy=policy)
 
         def compacts(usage):
-            return policy.should_compact(
-                token_budget=token_budget,
+            return compactor.should_compact(
                 model_id="luna",
                 estimated_context_tokens=1,
                 usage=usage,
@@ -281,6 +273,7 @@ class TokenCompactionTest(unittest.TestCase):
             stale,
             self.store.get_summary(user_key=user_key, session_id=session.session_id),
         )
+
 
 if __name__ == "__main__":
     unittest.main()

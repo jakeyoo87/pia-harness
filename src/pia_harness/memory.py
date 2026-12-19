@@ -64,7 +64,7 @@ class MemoryReviewRequest:
 
 @dataclass(frozen=True, slots=True)
 class MemoryReviewOutput:
-    action: MemoryReviewAction | str
+    action: MemoryReviewAction
     memory_text: str | None = None
     change_summary: tuple[str, ...] = ()
 
@@ -234,24 +234,10 @@ def _validated_output(
     current_memory_text: str,
     allow_clear: bool,
 ) -> tuple[MemoryReviewAction, str, tuple[str, ...]]:
-    if not isinstance(output, MemoryReviewOutput):
-        raise MemoryReviewValidationError("review output has the wrong type")
-    try:
-        action = MemoryReviewAction(output.action)
-    except (TypeError, ValueError) as error:
-        raise MemoryReviewValidationError("review action is invalid") from error
-
+    # The adapter checks the reply's form (the action, the text's type and length,
+    # the change summary); these are the rules of each action.
+    action = output.action
     summary = output.change_summary
-    if not isinstance(summary, tuple) or len(summary) > MAX_CHANGE_SUMMARY_ITEMS:
-        raise MemoryReviewValidationError("change summary is invalid")
-    if any(
-        not isinstance(item, str)
-        or not item.strip()
-        or len(item) > MAX_CHANGE_SUMMARY_CHARS
-        for item in summary
-    ):
-        raise MemoryReviewValidationError("change summary item is invalid")
-
     if action is MemoryReviewAction.UNCHANGED:
         if output.memory_text is not None or summary:
             raise MemoryReviewValidationError(
@@ -262,10 +248,7 @@ def _validated_output(
     if action is MemoryReviewAction.REPLACE:
         if not isinstance(output.memory_text, str) or not output.memory_text.strip():
             raise MemoryReviewValidationError("REPLACE memory is empty")
-        memory_text = output.memory_text.strip()
-        if len(memory_text) > MEMORY_MAX_CHARS:
-            raise MemoryReviewValidationError("REPLACE memory is too long")
-        return action, memory_text, summary
+        return action, output.memory_text.strip(), summary
 
     if not allow_clear:
         raise MemoryReviewValidationError("CLEAR was not explicitly allowed")

@@ -167,5 +167,6 @@ class NaverNewsSearchTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn("not run", result.observation_text)
 
+
 if __name__ == "__main__":
     unittest.main()

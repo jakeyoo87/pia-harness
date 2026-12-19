@@ -4,7 +4,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from .budget import ModelTokenBudget
 from .persistence import ConversationStore
 from .session import CompletedTurn, RollingSummary
 
@@ -50,19 +49,6 @@ class CompactionPolicy:
     tail_chars: int = 20_000
     summary_chars: int = 10_000
 
-    def should_compact(
-        self,
-        *,
-        token_budget: ModelTokenBudget,
-        model_id: str,
-        estimated_context_tokens: int,
-        usage: ContextUsage | None = None,
-    ) -> bool:
-        observed = estimated_context_tokens
-        if usage is not None and usage.model_id == model_id:
-            observed = usage.total_tokens
-        return observed >= self.trigger_tokens
-
 
 class SummaryValidationError(RuntimeError):
     pass
@@ -85,37 +71,25 @@ class TokenCompactor:
     def should_compact(
         self,
         *,
-        token_budget: ModelTokenBudget,
         model_id: str,
         estimated_context_tokens: int,
         usage: ContextUsage | None = None,
     ) -> bool:
-        return self._policy.should_compact(
-            token_budget=token_budget,
-            model_id=model_id,
-            estimated_context_tokens=estimated_context_tokens,
-            usage=usage,
-        )
+        """Whether the conversation just answered is over the trigger: the size the
+        provider reported for this model, else the estimate."""
+        observed = estimated_context_tokens
+        if usage is not None and usage.model_id == model_id:
+            observed = usage.total_tokens
+        return observed >= self._policy.trigger_tokens
 
     def compact(
         self,
         *,
         user_key: str,
         session_id: str,
-        token_budget: ModelTokenBudget,
-        model_id: str,
-        estimated_context_tokens: int,
-        usage: ContextUsage | None = None,
         now: datetime | None = None,
     ) -> RollingSummary | None:
-        if not self.should_compact(
-            token_budget=token_budget,
-            model_id=model_id,
-            estimated_context_tokens=estimated_context_tokens,
-            usage=usage,
-        ):
-            return None
-
+        """Summarize the older Turns; the caller decided it is due (should_compact)."""
         context = self._store.load_context(
             user_key=user_key, session_id=session_id, now=now
         )

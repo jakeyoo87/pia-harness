@@ -1,7 +1,7 @@
 # 안 쓰는 값·전달만 하는 층·중복 검사 정리 (0.8.5)
 
 - 브랜치: `pia-harness` `claude/harness-unused-cleanup`(main `179b20f`에서). PIA 쪽은 버전 고정 때 `pia-agent` 브랜치에서.
-- 구현: Claude Code. 검토: Codex. 상태: 계획 검토 반영(사용자 12/19), 구현 중.
+- 구현: Claude Code. 검토: Codex. 상태: 계획 재검토 통과(62dfccf), 구현 중.
 
 ## 1. 문제
 
@@ -115,3 +115,9 @@
 - 처리(사용자 12/19, 위대로 받아들임): 두 P2 받아들임. Portfolio Lambda는 `model_profile(model_id)`·`model_profile(debate_id)` 호출을 등록 확인으로
   남기고, 설정 테스트는 한도 경우 한 줄만 뺀다. 추정은 `count_input_tokens(context.parts, context.tools)`(캐시 전) 그대로 두고 무사용량
   테스트에 정확한 값 비교를 더한다. 기억 테스트·문서는 위대로. 근본 해결: 기존 확인을 그대로 두는 것이라 새 장치 없음.
+
+## Codex 계획 재검토 (2026-12-19, 62dfccf)
+
+통과, 차단 사항 없음. 지난 P2 두 건 해결(Portfolio Lambda·Bot 설정의 모델 등록 확인 유지, 설정 테스트는 `1050000` 경우만 뺌). 캐시 표시 전
+추정 경로 유지로 압축 판단 그대로. 구현 때 무사용량 테스트에 Anthropic 모델 ID를 써서 캐시가 붙은 요청을 잘못 세는 경우까지 잡을 것(기본
+`vendor/exact-model`에는 메시지 안 캐시 표시가 없음). PIA `ops`·수동 도구·Market Daily까지 빠진 사용처 없음.
