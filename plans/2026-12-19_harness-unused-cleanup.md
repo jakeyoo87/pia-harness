@@ -91,3 +91,21 @@
 1. 하네스 main 병합 → 태그 `v0.8.5`(Actions가 wheel 릴리스).
 2. PIA 브랜치에서 0.8.5 고정과 3절 PIA 변경 → 검토 → 병합 → `bot-only`·`portfolio` 배포(둘 다 바뀌는 이름을 씀). Market Daily 코드는
    바뀌는 이름을 쓰지 않아 배포하지 않는다.
+
+## Codex 계획 검토 (2026-12-19, 215b2c1)
+
+- 하네스 정리 방향은 맞음. 1절의 "읽는 곳 없음"·"이미 검사함"은 코드와 맞고(빈 답·모델 ID·호출 ID는 `_reply_result`, 기억의 액션·요약
+  형식·길이는 `_review_memory_once`), 실패 표시 정리와 `_label` 합치기도 동작 차이 없음. `should_compact`를 한 번만 부르는 것도 안전(같은
+  commit 잠금 안, 같은 입력·고정 기준). `ops`·Market Daily에 다른 사용처 없음.
+- [P2] Portfolio Lambda의 `model_profile(...)` 두 호출은 한도 값을 가져오면서 표에 없는 모델을 거절한다. 같이 빼면 형식만 맞는 미등록
+  모델이 스택 설정에 들어갔을 때 다음 예약 실행이 그 이름으로 OpenRouter를 부른다. `context_limit`은 지우되 두 모델의 등록 확인은 남길 것.
+- [P2] `tests/test_config.py` `test_bounded_settings_fail_closed`의 `OPENROUTER_RESPONSE_TOKENS=1050000` 경우는 한도 비교를 지우면
+  실패한다. 그 경우만 빼고 미등록 모델 거절 등 나머지는 유지(FIXES 테스트 아님).
+- 주의: 사용량이 없을 때 `_reply_once`의 추정은 지금처럼 캐시 표시를 붙이기 전의 메시지·도구로 세야 한다(가짜 Anthropic 메시지로 전후
+  109 / 171바이트). 전송용 payload를 세면 압축 판단이 달라질 수 있으니, 무사용량 테스트에서 추정값을 정확히 비교할 것.
+- 기억 테스트는 중복 검사만 보던 경우를 덜고, 빈 REPLACE·내용이 붙은 UNCHANGED·실패 시 저장 경계 보존은 남길 것.
+- 문서: 하네스 README의 답변 출력 상한 설명(`ModelTokenBudget.response_tokens`), PIA README의 AI 대화·모델 바꾸기와
+  `model_profiles.py` 머리말의 문맥 한도 표기.
+- 처리(제안, 사용자 확인 전): 두 P2 받아들임. Portfolio Lambda는 `model_profile(model_id)`·`model_profile(debate_id)` 호출을 등록 확인으로
+  남기고, 설정 테스트는 한도 경우 한 줄만 뺀다. 추정은 `count_input_tokens(context.parts, context.tools)`(캐시 전) 그대로 두고 무사용량
+  테스트에 정확한 값 비교를 더한다. 기억 테스트·문서는 위대로. 근본 해결: 기존 확인을 그대로 두는 것이라 새 장치 없음.
