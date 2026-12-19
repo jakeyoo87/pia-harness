@@ -121,3 +121,13 @@
 통과, 차단 사항 없음. 지난 P2 두 건 해결(Portfolio Lambda·Bot 설정의 모델 등록 확인 유지, 설정 테스트는 `1050000` 경우만 뺌). 캐시 표시 전
 추정 경로 유지로 압축 판단 그대로. 구현 때 무사용량 테스트에 Anthropic 모델 ID를 써서 캐시가 붙은 요청을 잘못 세는 경우까지 잡을 것(기본
 `vendor/exact-model`에는 메시지 안 캐시 표시가 없음). PIA `ops`·수동 도구·Market Daily까지 빠진 사용처 없음.
+
+## Codex 구현 검토 (2026-12-19, 3700f3e)
+
+- [P2] `MemoryReviewer`는 공개 계약으로 문자열 액션(`MemoryReviewAction | str`)을 받아 enum으로 바꿔 왔다. 3700f3e가 이 변환을 함께
+  지워, 문자열 `"UNCHANGED"`가 `is` 분기를 지나 CLEAR로 처리된다(`allow_clear=True`면 기억이 비고 결과는 UNCHANGED). PIA는 어댑터가 만든
+  enum을 넘기므로 지금 연결에서는 일어나지 않는다.
+- 나머지(응답 검사 위치, `answer_only`, 압축 시점·실패 표시, 캐시 전 추정)는 계획대로. PIA 고정 범위에 더할 사용처 없음.
+- 처리(제안, 사용자 확인 전): 타입 `MemoryReviewAction | str`와 enum 변환(잘못된 값은 `MemoryReviewValidationError`)을 되살린다. 변환은 형식
+  검사가 아니라 공개 입력을 규칙이 쓰는 값으로 바꾸는 일이라 중복이 아니다. 문자열 `"UNCHANGED"`를 `allow_clear=True`로 넘겨도 기억이
+  남는 테스트를 더한다.
