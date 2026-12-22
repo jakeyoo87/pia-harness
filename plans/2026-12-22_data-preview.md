@@ -61,3 +61,12 @@ harness 0.8.7 릴리스(EC2 Codex) → PIA가 의존성을 올려 함께 배포(
 - `past_financials` 설명의 손으로 적은 rows 모양을 "same values, oldest period first, each value an exact decimal string"으로.
 - 버전 0.8.7, README 6.3. 테스트 206 OK(새: 미리 보기 모양 3개 — broker history, market_view 다섯 단계, 자르기; 결과 넷 중 data 셋에
   results[0]·[1]·[2], data 없는 결과엔 없음, 저장엔 없음; runner 없으면 없음). mypy OK.
+
+## 실제 모델 확인 (2026-12-22 저녁, 사용자 허락; gpt-6-luna, harness `claude/data-preview` 00e1f8f + PIA ebce4c215, 실제 AgentCore, 가짜 Broker)
+
+7질문 × 2(1년 차트, 두 종목 1년 비교, 3년 차트, 1년+20일선, 코스피 6개월 차트, 6개월 변동성, 2024년 3~6월 최고·최저): 14/14 답, 차트 실패 0,
+숫자는 앞서 직접 계산한 값과 같음.
+- run_python 횟수: 12/14가 1번, 1번이 2번(3년 차트: 첫 출력이 pandas JSON이라 읽기 좋게 다시 출력, 모양 확인 아님), 구간 최고·최저는 0번(요약으로 답).
+  첫 코드는 모두 바로 `results[i]['data']['rows']`로 계산 — 데이터 모양만 출력하는 호출 없음. 미리 보기 전(같은 날, 차트 문장 뺀 상태)은
+  차트 질문 5개 × 2에서 1~6번, 최대 33초 → 지금 7~14초.
+- 점 수는 모델이 고름(1년 54·53, 두 종목 22·13, 3년 37, 20일선 13·54, 코스피 6개월 7·23).
