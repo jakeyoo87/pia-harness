@@ -22,7 +22,8 @@
 - 읽기 결과에 `data`가 있고 이 Turn에 run_python이 있으면(runner가 있을 때), 결과 글 끝에 한 줄(권고대로):
   `run_python: results[N]["data"] = <요약>` — N은 이번 Turn의 `results`에서 이 결과의 자리(지금 `turn_data`에 쌓이는 순서 그대로).
 - 요약(`code_tool.data_preview`, 권고대로): 값에서 바로 만든다. 사전은 `{키: 요약}`, 목록은 `[개수 items, first: 첫 원소의 요약]`, 글은 따옴표
-  그대로(40자 넘으면 자름), 숫자·참거짓·없음은 그대로. 깊이 4까지, 전체 600자 안(넘으면 뒤를 "…"로). 예:
+  그대로(40자 넘으면 자름), 숫자·참거짓·없음은 그대로. 깊이 제한은 두지 않음(목록은 첫 원소만이라 저절로 짧음; market_view
+  `etfs → ETF → closes → 종가 줄`까지 보이도록, Codex 계획 검토 P3), 전체 600자 안(넘으면 뒤를 "…"로). 예:
   `{"name": "삼성전자(005930)", "code": "005930", "bars": "day", "rows": [245 items, first: {"date": "2025-12-22", "open": 109700, "high": 110500, ..., "trading_value_eok_krw": 27330.31}]}`.
 - 이 줄은 이번 Turn의 모델에게만 보인다. Turn에 남기는 결과(kept)에는 붙이지 않는다(다음 Turn에는 data가 없음).
 - `RUN_PYTHON_DESCRIPTION`: "each tool's description says what its data holds" → "each read result ends with a preview of its data and
@@ -37,7 +38,7 @@
 
 ## 5. 테스트
 
-- `data_preview`: 사전·목록·긴 글·깊이·600자 자르기, 예시 모양.
+- `data_preview`: 사전·목록·긴 글·600자 자르기, 예시 모양(broker history, market_view의 etfs·closes 다섯 단계 안쪽 줄까지).
 - orchestrator: data 있는 결과의 글 끝에 `results[N]` 줄(두 결과면 0, 1 순서), kept에는 없음, runner가 없으면 붙이지 않음.
 - 전체 테스트, ruff, mypy.
 - 실제 모델(사용자 허락 뒤, PIA 쪽에서): 같은 차트·계산 질문에서 데이터 확인용 run_python이 줄어드는지(12/22 기준: 차트 질문 5개 × 2에서
@@ -46,3 +47,8 @@
 ## 6. 배포
 
 harness 0.8.7 릴리스(EC2 Codex) → PIA가 의존성을 올려 함께 배포(PIA 계획).
+
+## Codex 계획 검토 1차 (93091b9): P3 2건
+
+- 깊이 4면 market_view의 안쪽 종가 줄이 가려짐 → 깊이 제한 없앰(600자 한도만), 그 구조를 테스트에.
+- (PIA) 정렬 순서는 미리 보기로 알 수 없음 → "oldest first"를 설명에 남김.
