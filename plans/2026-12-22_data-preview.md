@@ -52,3 +52,12 @@ harness 0.8.7 릴리스(EC2 Codex) → PIA가 의존성을 올려 함께 배포(
 
 - 깊이 4면 market_view의 안쪽 종가 줄이 가려짐 → 깊이 제한 없앰(600자 한도만), 그 구조를 테스트에.
 - (PIA) 정렬 순서는 미리 보기로 알 수 없음 → "oldest first"를 설명에 남김.
+
+## 구현 (2026-12-22 저녁)
+
+- `code_tool.data_preview`(사전 모든 키, 목록 개수+첫 원소, 글 40자, 깊이 제한 없음, 600자), `RUN_PYTHON_DESCRIPTION` 문장.
+- `orchestrator._run_round`: data가 있고 runner가 있으면 결과 글 끝에 `run_python: results[N]["data"] = …`, N = 앞 round까지의 data 수 + 이번
+  round에서 앞서 쌓인 수. kept에는 붙이지 않음(저장된 결과는 원래 글).
+- `past_financials` 설명의 손으로 적은 rows 모양을 "same values, oldest period first, each value an exact decimal string"으로.
+- 버전 0.8.7, README 6.3. 테스트 206 OK(새: 미리 보기 모양 3개 — broker history, market_view 다섯 단계, 자르기; 결과 넷 중 data 셋에
+  results[0]·[1]·[2], data 없는 결과엔 없음, 저장엔 없음; runner 없으면 없음). mypy OK.

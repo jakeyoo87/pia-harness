@@ -17,6 +17,7 @@ from .code_tool import (
     RUN_PYTHON_DESCRIPTION,
     CodeRunner,
     code_result,
+    data_preview,
 )
 from .compaction import ContextUsage, TokenCompactor
 from .context import (
@@ -982,6 +983,11 @@ class ConversationOrchestrator:
                 outcome.results[index] = result + prefix
             else:
                 text, kept = _tool_result_text(result, listed_urls)
+                if result.data is not None and self._code_runner is not None:
+                    # Its place in run_python's `results` and its shape, for this Turn
+                    # only: the data is not kept, so neither is the preview.
+                    place = len(data) + len(outcome.data)
+                    text += f'\nrun_python: results[{place}]["data"] = {data_preview(result.data)}'
                 outcome.results[index] = text + prefix
                 if kept != text:
                     outcome.kept_results[index] = kept + prefix

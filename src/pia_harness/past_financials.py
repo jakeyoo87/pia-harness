@@ -64,9 +64,8 @@ DESCRIPTION = (
     "with web search; search the web only for what this result lacks. Source numbers "
     "are local to this tool result: in the answer cite at most two of their URLs "
     "(the newest report, and the annual report behind a computed Q4) using the normal "
-    "citation rules; the rest stay in this result. For run_python its data is "
-    '{"company", "identifier", "rows": [{"period", "metric", "value" (exact decimal '
-    'string), "unit", "basis", "kind", "computed"}]}, oldest period first.'
+    "citation rules; the rest stay in this result. For run_python its data holds the "
+    "same values, oldest period first, each value an exact decimal string."
 )
 ARGUMENTS: dict[str, Any] = {
     "type": "object",

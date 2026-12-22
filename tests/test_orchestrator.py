@@ -1399,6 +1399,50 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         stored = [o.result_text for o in self.store.turns[0].tool_observations]
         self.assertEqual(["2 rows", "run_python output:\n42", "run_python output:\n42"], stored)
 
+    async def test_a_result_with_data_shows_its_place_and_shape_this_turn_only(
+        self,
+    ) -> None:
+        # Two results with data and one without in the first response, one more later:
+        # each with data gets its place in run_python's `results` and a preview.
+        results = [
+            ReadToolResult("first", data={"rows": [{"close": 1}, {"close": 2}]}),
+            ReadToolResult("no data"),
+            ReadToolResult("second", data={"name": "x"}),
+            ReadToolResult("third", data=[{"close": 3}]),
+        ]
+        contexts = []
+        generate = self.script(
+            [("search", {"query": "a"}), ("search", {"query": "b"}), ("search", {"query": "c"})],
+            [("search", {"query": "d"})],
+            "answer",
+            contexts=contexts,
+        )
+        orchestrator = self.orchestrator(
+            generate, read_tools=(self.search(results),), code_runner=self.Runner()
+        )
+        await orchestrator.submit(user_key="user", message="calc", accepted_at=self.now)
+        self.assertEqual(
+            [
+                'first\nrun_python: results[0]["data"] = {"rows": [2 items, first: {"close": 1}]}',
+                "no data",
+                'second\nrun_python: results[1]["data"] = {"name": "x"}',
+                'third\nrun_python: results[2]["data"] = [1 items, first: {"close": 3}]',
+            ],
+            _results(contexts[-1]),
+        )
+        # Not kept with the Turn: the data is gone in the next one.
+        stored = [o.result_text for o in self.store.turns[0].tool_observations]
+        self.assertEqual(["first", "no data", "second", "third"], stored)
+
+    async def test_no_preview_without_a_runner(self) -> None:
+        contexts = []
+        orchestrator = self.orchestrator(
+            self.script([("search", {"query": "a"})], "answer", contexts=contexts),
+            read_tools=(self.search([ReadToolResult("first", data={"rows": []})]),),
+        )
+        await orchestrator.submit(user_key="user", message="calc", accepted_at=self.now)
+        self.assertEqual(["first"], _results(contexts[-1]))
+
     async def test_run_python_sees_no_data_of_another_turn_or_a_replaced_generation(
         self,
     ) -> None:
