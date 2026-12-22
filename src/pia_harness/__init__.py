@@ -1,3 +1,4 @@
+from .code_tool import RUN_PYTHON, CodeRunner
 from .compaction import (
     CompactionPolicy,
     ContextUsage,
@@ -93,6 +94,7 @@ __all__ = [
     "ActiveSession",
     "AssembledPromptContext",
     "Choices",
+    "CodeRunner",
     "CompactionPolicy",
     "CompletedTurn",
     "ContextUsage",
@@ -131,6 +133,7 @@ __all__ = [
     "PromptContextKind",
     "PromptContextPart",
     "PromptTrust",
+    "RUN_PYTHON",
     "ReadToolDefinition",
     "ReadToolResult",
     "RollingSummary",

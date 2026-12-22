@@ -328,6 +328,16 @@ class PastFinancialsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             11, len(self.requests)
         )  # inspect subsequent comparative filings, then annual and Q3
+        # The same values as rows for run_python, exact decimals as strings.
+        rows = result.data["rows"]
+        q4 = [r for r in rows if r["period"] == "2025-Q4" and r["metric"] == "revenue"]
+        self.assertEqual(
+            [{"period": "2025-Q4", "metric": "revenue", "value": "300", "unit": q4[0]["unit"],
+              "basis": q4[0]["basis"], "kind": "quarter", "computed": True}],
+            q4,
+        )
+        periods = list(dict.fromkeys(r["period"] for r in rows))
+        self.assertEqual(sorted(periods), periods)  # oldest first
 
     async def test_kr_ofs_once_only_for_013(self):
         def handler(request):

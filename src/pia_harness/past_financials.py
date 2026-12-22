@@ -64,7 +64,9 @@ DESCRIPTION = (
     "with web search; search the web only for what this result lacks. Source numbers "
     "are local to this tool result: in the answer cite at most two of their URLs "
     "(the newest report, and the annual report behind a computed Q4) using the normal "
-    "citation rules; the rest stay in this result."
+    "citation rules; the rest stay in this result. For run_python its data is "
+    '{"company", "identifier", "rows": [{"period", "metric", "value" (exact decimal '
+    'string), "unit", "basis", "kind", "computed"}]}, oldest period first.'
 )
 ARGUMENTS: dict[str, Any] = {
     "type": "object",
@@ -280,6 +282,8 @@ def render(
         ),
     ]
     sources: dict[str, tuple[int, Source]] = {}
+    # The same values for run_python: one row per shown value, oldest period first.
+    rows: list[dict[str, Any]] = []
 
     def source_number(source: Source) -> int:
         if source.url not in sources:
@@ -308,6 +312,17 @@ def render(
                     f"{fact.value:f} {fact.unit}; "
                     f"{fact.basis}; {kind}; {fact.span}; {fact.account}{suffix}"
                 )
+                rows.append(
+                    {
+                        "period": name(period),
+                        "metric": metric,
+                        "value": f"{fact.value:f}",
+                        "unit": fact.unit,
+                        "basis": fact.basis,
+                        "kind": fact.kind,
+                        "computed": bool(fact.inputs),
+                    }
+                )
                 if fact.inputs:
                     annual, nine = fact.inputs
                     lines.append(
@@ -327,7 +342,10 @@ def render(
             lines.append(
                 f"[{ref}] {source.form}; {source.accession}; filed {source.filed}; <{source.url}>"
             )
-    return ReadToolResult("\n".join(lines))
+    return ReadToolResult(
+        "\n".join(lines),
+        data={"company": data.company, "identifier": data.identifier, "rows": rows},
+    )
 
 
 class PastFinancialsTool:

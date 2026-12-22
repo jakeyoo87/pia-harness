@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import itertools
 import json
 import unittest
@@ -229,6 +230,7 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         research_timeout_seconds=120.0,
         memory_action=MemoryAction.NONE,
         context_document=None,
+        code_runner=None,
     ):
         """generate returns a GeneratedAnswer (the model answers at once) or a
         ModelReply. memory_action makes the model call the memory tool first."""
@@ -259,6 +261,7 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
             execution_tools=execution_tools,
             research_timeout_seconds=research_timeout_seconds,
             context_document=context_document,
+            code_runner=code_runner,
         )
 
     @staticmethod
@@ -1355,6 +1358,136 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(OrchestratorStatus.DELIVERED, second_result.status)
         self.assertEqual([("user", "current answer")], self.delivered)
         self.assertEqual(1, len(self.store.turns))
+
+    # --- run_python ------------------------------------------------------------
+
+    class Runner:
+        def __init__(self, output="42", error=None):
+            self.calls = []
+            self.output, self.error = output, error
+
+        async def run(self, code, data):
+            self.calls.append((code, list(data)))
+            if self.error is not None:
+                raise self.error
+            return self.output
+
+    async def test_run_python_gets_the_data_that_came_back_before_its_response(
+        self,
+    ) -> None:
+        runner = self.Runner()
+        rows = ReadToolResult("2 rows", data={"rows": [{"close": "1.5"}]})
+        contexts = []
+        generate = self.script(
+            # The search and the code in one response: the code sees nothing yet.
+            [("search", {"query": "q"}), ("run_python", {"code": "print(1)"})],
+            [("run_python", {"code": "print(2)"})],
+            "answer",
+            contexts=contexts,
+        )
+        orchestrator = self.orchestrator(
+            generate, read_tools=(self.search([rows]),), code_runner=runner
+        )
+        result = await orchestrator.submit(
+            user_key="user", message="calc", accepted_at=self.now
+        )
+        self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
+        expected = {"tool": "search", "arguments": {"query": "q"}, "data": {"rows": [{"close": "1.5"}]}}
+        self.assertEqual([("print(1)", []), ("print(2)", [expected])], runner.calls)
+        self.assertIn("run_python output:\n42", _results(contexts[-1]))
+        # The data is never shown to the model nor kept with the Turn.
+        stored = [o.result_text for o in self.store.turns[0].tool_observations]
+        self.assertEqual(["2 rows", "run_python output:\n42", "run_python output:\n42"], stored)
+
+    async def test_run_python_sees_no_data_of_another_turn_or_a_replaced_generation(
+        self,
+    ) -> None:
+        runner = self.Runner()
+        started = asyncio.Event()
+
+        async def execute(user_key, call, inputs):
+            if json.loads(call.arguments_json)["query"] == "slow":
+                started.set()
+                await asyncio.Event().wait()
+            return ReadToolResult("rows", data=[1])
+
+        async def generate(context):
+            results = _results(context)
+            # The replacing generation answers both messages: it holds "new".
+            old = "old" in _message(context) and "new" not in _message(context)
+            if old and not results:
+                return ModelReply(tool_calls=(ToolCall("search", '{"query":"q"}', "a1"),))
+            if old and len(results) == 1:
+                return ModelReply(tool_calls=(ToolCall("search", '{"query":"slow"}', "a2"),))
+            if not results:
+                return ModelReply(tool_calls=(ToolCall("run_python", '{"code":"x"}', "b1"),))
+            return GeneratedAnswer("answer", "model", 10)
+
+        orchestrator = self.orchestrator(
+            generate, read_tools=(self.search(execute=execute),), code_runner=runner
+        )
+        first = asyncio.create_task(
+            orchestrator.submit(user_key="user", message="old", accepted_at=self.now)
+        )
+        await started.wait()
+        # The new message replaces the generation that already holds data.
+        second = await orchestrator.submit(
+            user_key="user", message="new", accepted_at=self.now
+        )
+        await first
+        self.assertEqual(OrchestratorStatus.DELIVERED, second.status)
+        self.assertEqual([("x", [])], runner.calls)
+        # Another Turn starts empty too.
+        await orchestrator.submit(user_key="user", message="next", accepted_at=self.now)
+        self.assertEqual([("x", []), ("x", [])], runner.calls)
+
+    async def test_run_python_output_is_cut_and_a_runner_failure_is_its_result(
+        self,
+    ) -> None:
+        runner = self.Runner(output="9" * 5000)
+        contexts = []
+        orchestrator = self.orchestrator(
+            self.script([("run_python", {"code": "secret()"})], "answer", contexts=contexts),
+            code_runner=runner,
+        )
+        await orchestrator.submit(user_key="user", message="calc", accepted_at=self.now)
+        (result,) = _results(contexts[-1])
+        self.assertIn("9" * 4000 + "\n[Cut at 4000 characters", result)
+        self.assertNotIn("9" * 4001, result)
+
+        failing = self.Runner(error=RuntimeError("secret()"))
+        contexts = []
+        orchestrator = self.orchestrator(
+            self.script([("run_python", {"code": "secret()"})], "answer", contexts=contexts),
+            code_runner=failing,
+        )
+        with self.assertLogs("pia_harness", level="WARNING") as logs:
+            result = await orchestrator.submit(
+                user_key="user", message="calc", accepted_at=self.now
+            )
+        self.assertEqual(OrchestratorStatus.DELIVERED, result.status)
+        self.assertEqual([orchestrator_module.READ_TOOL_ERROR_RESULT], _results(contexts[-1]))
+        self.assertEqual(
+            ["WARNING:pia_harness:harness.tool_failed tool=run_python error_type=RuntimeError"],
+            logs.output,
+        )
+
+    async def test_run_python_is_offered_only_with_a_runner(self) -> None:
+        contexts = []
+        await self.orchestrator(self.script("a", contexts=contexts)).submit(
+            user_key="user", message="m", accepted_at=self.now
+        )
+        self.assertNotIn("run_python", [tool.name for tool in contexts[0].tools])
+        contexts = []
+        await self.orchestrator(
+            self.script("a", contexts=contexts), code_runner=self.Runner()
+        ).submit(user_key="user", message="m", accepted_at=self.now)
+        self.assertIn("run_python", [tool.name for tool in contexts[0].tools])
+        with self.assertRaises(ValueError):
+            self.orchestrator(
+                self.script("a"),
+                read_tools=(dataclasses.replace(self.search(), name="run_python"),),
+            )
 
     # --- Limits ------------------------------------------------------------------
 

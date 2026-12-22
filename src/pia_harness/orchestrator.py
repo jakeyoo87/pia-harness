@@ -11,6 +11,13 @@ from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any
 
+from .code_tool import (
+    RUN_PYTHON,
+    RUN_PYTHON_ARGUMENTS,
+    RUN_PYTHON_DESCRIPTION,
+    CodeRunner,
+    code_result,
+)
 from .compaction import ContextUsage, TokenCompactor
 from .context import (
     AssembledPromptContext,
@@ -156,6 +163,9 @@ class ReadToolResult:
     # A shorter copy to keep with the Turn; None follows the usual rule. The
     # model sees observation_text in this Turn only.
     kept_text: str | None = None
+    # The result's rows as plain JSON values (exact decimals as strings), for
+    # run_python later in this Turn. Never shown to the model or kept.
+    data: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +388,8 @@ class _Round:
     prepared: list[_PendingAction] = field(default_factory=list)
     # Waiting actions the user confirmed; they run after the execution claim.
     confirmed: tuple[_PendingAction, ...] = ()
+    # The data the read results carried, in call order, for run_python.
+    data: list[dict[str, Any]] = field(default_factory=list)
     # Actions that need no confirmation, by call index; they run after the answer.
     applied: list[tuple[int, _PendingAction]] = field(default_factory=list)
     # The next model call gets no tools: a draft was made or a limit was hit.
@@ -420,16 +432,33 @@ class ConversationOrchestrator:
         # The host's document for the user (or None), read once per generation
         # and placed after the system prompt as data.
         context_document: Callable[[str], str | None] | None = None,
+        # Runs run_python's code; without it the tool is not offered.
+        code_runner: CodeRunner | None = None,
     ) -> None:
         # The built-in confirm and memory tools keep their names.
         names = [tool.name for tool in read_tools] + [
             tool.name for tool in execution_tools
         ]
         if any(
-            _TOOL_NAME.fullmatch(name) is None or name in _RESERVED_TOOLS
+            _TOOL_NAME.fullmatch(name) is None
+            or name in _RESERVED_TOOLS
+            or name == RUN_PYTHON
             for name in names
         ) or len(set(names)) != len(names):
             raise ValueError("tool names are invalid")
+        if code_runner is not None:
+            # A read tool in its limits and failure rule; the Harness runs it
+            # (_run_round), as it holds the Turn's data.
+            read_tools = (
+                *read_tools,
+                ReadToolDefinition(
+                    name=RUN_PYTHON,
+                    description=RUN_PYTHON_DESCRIPTION,
+                    execute=_run_by_the_harness,
+                    arguments_schema=RUN_PYTHON_ARGUMENTS,
+                ),
+            )
+        self._code_runner = code_runner
         self._store = store
         self._assembler = assembler
         self._memory_reviewer = memory_reviewer
@@ -566,6 +595,9 @@ class ConversationOrchestrator:
             # for each purpose (the tool's other arguments, such as the goal).
             read_urls: set[tuple[str, str]] = set()
             read_calls = 0
+            # The data this Turn's read results carried, for run_python. Only
+            # this generation's: a new message or a retry starts again empty.
+            turn_data: list[dict[str, Any]] = []
             answer_only = False
             closing_note: str | None = None
             # The Turn's first call holds no result of this Turn yet: its input
@@ -623,6 +655,7 @@ class ConversationOrchestrator:
                         listed_urls=listed_urls,
                         remaining_reads=MAX_READ_TOOL_CALLS - read_calls,
                         deadline=deadline,
+                        data=tuple(turn_data),
                     )
                 except ConversationAbandoned:
                     raise
@@ -697,6 +730,7 @@ class ConversationOrchestrator:
                     for index, observation in enumerate(made)
                 )
                 read_calls += outcome.read_calls
+                turn_data.extend(outcome.data)
                 if outcome.memory_action is not None:
                     memory_action = outcome.memory_action
                 if outcome.choices is not None:
@@ -806,6 +840,7 @@ class ConversationOrchestrator:
         listed_urls: set[str],
         remaining_reads: int,
         deadline: float,
+        data: tuple[dict[str, Any], ...] = (),
     ) -> _Round:
         """Check one response's calls as a whole, then run them.
 
@@ -914,6 +949,11 @@ class ConversationOrchestrator:
 
         async def execute(tool: ReadToolDefinition, call: ToolCall) -> ReadToolResult:
             async with slots:
+                if tool.name == RUN_PYTHON and self._code_runner is not None:
+                    # The data that came back before this response.
+                    code = json.loads(call.arguments_json)["code"]
+                    output = await self._code_runner.run(code, data)
+                    return ReadToolResult(code_result(output))
                 return await tool.execute(user_key, call, inputs)
 
         async def read(
@@ -945,6 +985,14 @@ class ConversationOrchestrator:
                 outcome.results[index] = text + prefix
                 if kept != text:
                     outcome.kept_results[index] = kept + prefix
+                if result.data is not None:
+                    outcome.data.append(
+                        {
+                            "tool": _call.name,
+                            "arguments": json.loads(_call.arguments_json),
+                            "data": result.data,
+                        }
+                    )
         outcome.read_calls = len(reads)
 
         request_at = batch[-1].value.accepted_at
@@ -1359,6 +1407,12 @@ class ConversationOrchestrator:
                 and not state.pending
             ):
                 del self._states[user_key]
+
+
+async def _run_by_the_harness(
+    user_key: str, call: ToolCall, inputs: tuple[ConversationInput, ...]
+) -> ReadToolResult:
+    raise RuntimeError("run_python is run by the Harness with the Turn's data")
 
 
 def _choices(arguments: Mapping[str, Any]) -> Choices | None:
