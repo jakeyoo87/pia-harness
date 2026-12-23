@@ -1,6 +1,6 @@
 # 실행 도구: 모델이 고칠 준비 실패는 같은 답 안에서 다시 부를 수 있게
 
-상태: 계획(2026-12-23), 계획 검토 전. 구현 Claude(EC2, Claude-B), 검토 EC2 Codex. PIA 쪽 변경(조건 주문)은 이 하네스 릴리스 뒤 PIA 브랜치에서.
+상태: 구현(2026-12-23), 계획 검토 통과(Codex: B′ 권고). 구현 Claude(EC2, Claude-B), 검토 EC2 Codex. PIA 쪽 변경(조건 주문)은 이 하네스 릴리스 뒤 PIA 브랜치에서.
 
 ## 1. 계기
 
@@ -59,3 +59,15 @@
 ## 8. 배포
 
 하네스 릴리스(EC2 Codex) → PIA 고정 버전·Bot 배포. 사용자 yes 뒤.
+
+## Codex 계획 검토 (6bf61c5)
+
+B′ 권고(실패를 고칠 주체는 도구가 앎; B는 그 구분을 모델에 맡겨 범위가 넓음). 지적 없음. 구현 주의: 5건을 넘겨 준비하지 않은 호출까지 포함해
+"모두 fixable 실패인지" 판정(준비 함수가 반환한 결과만 보면 안 됨).
+
+## 구현 (12/23)
+
+- `PreparationResult.fixable: bool = False`. 라운드의 실행 도구 호출 수(5건 초과 포함)와 fixable 실패 수를 세어
+  `answer_next = execution_calls > 0 and fixable < execution_calls`. README 실행 도구 규칙·표. 버전 0.8.8.
+- 테스트: fixable 실패 → 다음 호출 도구 가능 → 다시 준비해 초안 → 그다음 답변; 표시 없는 실패, fixable + 초안, fixable + 표시 없는 실패,
+  fixable 6건(여섯째는 5건 초과) → 모두 답변. 208 통과, mypy OK. (ruff RUF022 `__all__` 정렬 하나는 main에 이미 있던 것.)

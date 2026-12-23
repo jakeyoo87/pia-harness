@@ -201,6 +201,10 @@ class PreparationResult:
     # None when the tool still needs something from the user (missing or
     # ambiguous arguments); the observation says what.
     action: PreparedAction | None = None
+    # With no action: the failure is the model's to fix (an argument the tool
+    # checked and the model can correct), never what the user must answer. A
+    # round whose execution calls all end so lets the model call again.
+    fixable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -857,6 +861,10 @@ class ConversationOrchestrator:
         execution_tools = {tool.name: tool for tool in self._execution_tools}
         reads: list[tuple[int, ReadToolDefinition, ToolCall, str]] = []
         drafts: list[tuple[int, ExecutionToolDefinition, ToolCall]] = []
+        # Every execution call of the round, prepared or not (over the limit), and
+        # those whose preparation failed in a way the tool marked fixable.
+        execution_calls = 0
+        fixable = 0
         for index, call in enumerate(calls):
             parsed = _arguments(call)
             if parsed is None:
@@ -888,6 +896,7 @@ class ConversationOrchestrator:
                         "Noted. The options are shown as buttons under your answer."
                     )
             elif call.name in execution_tools:
+                execution_calls += 1
                 if len(drafts) >= MAX_PENDING_ACTIONS:
                     outcome.results[index] = (
                         f"Not prepared: at most {MAX_PENDING_ACTIONS} at a time."
@@ -1020,6 +1029,8 @@ class ConversationOrchestrator:
                 continue
             text = preparation.observation_text
             draft = preparation.action
+            if draft is None and preparation.fixable:
+                fixable += 1
             if draft is not None and not draft.needs_confirmation:
                 outcome.applied.append(
                     (index, _PendingAction(execution, draft, request_at, ""))
@@ -1032,7 +1043,10 @@ class ConversationOrchestrator:
                 )
                 text += f"{CONFIRMATION_APPENDED_NOTE} (action ID {action_id})"
             outcome.results[index] = text
-        outcome.answer_next = bool(drafts)
+        # An execution call ends the research in the answer (the confirmation
+        # question or asking for what is missing), unless every one of them is a
+        # failure its tool marked fixable: then the model may correct and call again.
+        outcome.answer_next = execution_calls > 0 and fixable < execution_calls
         return outcome
 
     async def _report_progress(

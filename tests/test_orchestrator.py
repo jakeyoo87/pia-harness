@@ -2217,6 +2217,62 @@ class ConversationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual("투자 계획 (버전 3)", context.parts[1].content)
 
+    def condition_tool(self):
+        """An execution tool whose failure on bad code is the model's to fix."""
+
+        async def prepare(user_key, call):
+            code = json.loads(call.arguments_json).get("code", "")
+            if "print" not in code:
+                return PreparationResult("Not prepared: the code printed nothing; fix it.", fixable=True)
+            return PreparationResult(
+                "Condition prepared.", PreparedAction("condition", "Set it?", call.arguments_json)
+            )
+
+        async def execute(user_key, prepared):
+            return "Set."
+
+        return ExecutionToolDefinition("condition", "Set a condition", {"type": "object"}, prepare, execute)
+
+    async def test_a_failure_the_tool_marks_fixable_lets_the_model_call_again(self) -> None:
+        contexts = []
+        orchestrator = self.orchestrator(
+            self.script(
+                [("condition", {"code": "x > 1"})],
+                [("condition", {"code": "print(x > 1)"})],
+                "Prepared.",
+                contexts=contexts,
+            ),
+            execution_tools=(self.condition_tool(), self.order_tool()),
+        )
+        result = await orchestrator.submit(user_key="user", message="when x > 1", accepted_at=self.now)
+        self.assertEqual([False, False, True], [c.answer_only for c in contexts])
+        self.assertEqual("Prepared.\n\nSet it?", result.final_text)  # the tool's question after the answer
+        self.assertEqual(1, len(orchestrator._pending_actions["user"]))
+
+    async def test_any_other_execution_result_in_the_round_still_ends_in_the_answer(self) -> None:
+        # A failure the tool does not mark (asking the user), a draft, or one over the
+        # limit beside a fixable failure: the next call answers, as before.
+        for calls in (
+            [("order", {"name": "Samsung"})],  # not prepared, not fixable (missing quantity)
+            [("condition", {"code": "x"}), ("order", {"name": "Samsung"})],
+            [("condition", {"code": "x"}), ("condition", {"code": "print(1)"})],
+        ):
+            with self.subTest(calls=calls):
+                contexts = []
+                orchestrator = self.orchestrator(
+                    self.script(calls, "answer", contexts=contexts),
+                    execution_tools=(self.condition_tool(), self.order_tool(action=False)),
+                )
+                await orchestrator.submit(user_key="user", message="m", accepted_at=self.now)
+                self.assertEqual([False, True], [c.answer_only for c in contexts])
+        contexts = []
+        orchestrator = self.orchestrator(
+            self.script([("condition", {"code": "x"})] * 6, "answer", contexts=contexts),
+            execution_tools=(self.condition_tool(),),
+        )
+        await orchestrator.submit(user_key="user", message="m", accepted_at=self.now)
+        self.assertEqual([False, True], [c.answer_only for c in contexts])  # the sixth was not prepared
+
     async def test_missing_arguments_prepare_nothing(self) -> None:
         orchestrator = self.orchestrator(
             self.script([("order", {"name": "Samsung"})], "How many shares?"),
