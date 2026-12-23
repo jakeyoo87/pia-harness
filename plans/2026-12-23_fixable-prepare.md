@@ -71,3 +71,13 @@ B′ 권고(실패를 고칠 주체는 도구가 앎; B는 그 구분을 모델�
   `answer_next = execution_calls > 0 and fixable < execution_calls`. README 실행 도구 규칙·표. 버전 0.8.8.
 - 테스트: fixable 실패 → 다음 호출 도구 가능 → 다시 준비해 초안 → 그다음 답변; 표시 없는 실패, fixable + 초안, fixable + 표시 없는 실패,
   fixable 6건(여섯째는 5건 초과) → 모두 답변. 208 통과, mypy OK. (ruff RUF022 `__all__` 정렬 하나는 main에 이미 있던 것.)
+
+## Codex 구현 검토 (2bde6d7)
+
+지적 없음(Orchestrator 84개 + 혼합 오류·시간 초과·반복 실패·확인 없는 동작 가짜 모델 확인).
+
+## 실제 모델 확인 (12/23, 사용자 허락)
+
+- 조건 주문(첫 코드 실행이 아무것도 찍지 않게 함): RSI·계좌 수익률·코스피 3/3 — 거절 → 같은 답 안에서 고쳐 다시 set → 확인 질문.
+- 채팅 replay(luna 3회): 30/30, 주문 도구 동작 그대로.
+- PIA `claude/fixable-condition`: 조건 코드 실패에만 `fixable=True`, 하네스 고정 0.8.8.
